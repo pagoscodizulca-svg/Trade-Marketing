@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -98,6 +98,18 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
   const rotationPct =
     initialStock > 0 ? Math.min(100, Math.round((totalOut / initialStock) * 100)) : 0;
 
+  const delimitedMakroClients = useMemo(
+    () =>
+      clients.filter((c) => {
+        const up = String(c.nombre || '').trim().toUpperCase();
+        return up.startsWith('MAKRO ') && up.length > 6;
+      }),
+    [clients]
+  );
+
+  const isAmbiguousGenericMakro =
+    activeStore.trim().toUpperCase() === 'MAKRO' && delimitedMakroClients.length > 0;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting || isSubmittingRef.current) return;
@@ -105,6 +117,12 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
 
     if (!activeStore.trim()) {
       setSubmitError('Selecciona el Punto de Venta (PDV).');
+      return;
+    }
+    if (isAmbiguousGenericMakro) {
+      setSubmitError(
+        'Especifica la sucursal de Makro (ej. MAKRO SAN DIEGO, MAKRO FIN DE SIGLO, MAKRO NAGUANAGUA, MAKRO EL SAMAN, MAKRO TURMERO, MAKRO URBINA, MAKRO LA YAGUARA o MAKRO ALTAGRACIAS CARACAS).'
+      );
       return;
     }
     if (!productName.trim()) {
@@ -222,7 +240,7 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
           </span>
         </div>
 
-        <div className="pt-2 border-t border-neutral-800/80">
+        <div className="pt-2 border-t border-neutral-800/80 space-y-2">
           <PortalStoreSelector
             value={activeStore}
             onChange={(storeName, client) => {
@@ -234,6 +252,34 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
             label="Punto de Venta / Comercio (PDV):"
             testIdPrefix="inventario-store"
           />
+          {isAmbiguousGenericMakro && (
+            <div
+              role="alert"
+              data-testid="inventario-generic-makro-picker"
+              className="p-2.5 rounded-xl bg-amber-950/60 border border-amber-500/50 space-y-2"
+            >
+              <p className="text-[11px] text-amber-200 font-semibold">
+                Elige la tienda Makro específica para tu reporte de inventario:
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {delimitedMakroClients.map((mk) => (
+                  <button
+                    key={mk.id}
+                    type="button"
+                    onClick={() => {
+                      savePortalActiveStore(mk.nombre);
+                      onActiveStoreChange(mk.nombre);
+                      if (mk.zona) setSelectedZona(mk.zona);
+                      setSubmitError(null);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-black/80 hover:bg-red-600 border border-amber-400/50 text-[10px] font-black text-white uppercase tracking-wide cursor-pointer transition"
+                  >
+                    {mk.nombre}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

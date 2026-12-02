@@ -315,6 +315,7 @@ export const FieldPromotoraView: React.FC = () => {
     upsertVisitFromApprovedTasting,
     removeVisitByTastingRequest,
     module1Bundle,
+    masterData,
     masterEntities,
     isLoadingSupabase,
     supabaseError,
@@ -2487,6 +2488,7 @@ export const FieldPromotoraView: React.FC = () => {
     () => defaultFieldRegionFilter
   );
   const [invPromoterFilter, setInvPromoterFilter] = useState<string>('TODAS');
+  const [invStoreFilter, setInvStoreFilter] = useState<string>('TODOS');
   const [invDateFrom, setInvDateFrom] = useState<string>('');
   const [invDateTo, setInvDateTo] = useState<string>('');
   const [checkinPhotosMap, setCheckinPhotosMap] = useState<Record<string, string>>({});
@@ -2545,18 +2547,93 @@ export const FieldPromotoraView: React.FC = () => {
     );
   }, [editableRegionBuckets, defaultWriteRegionBucket]);
 
-  // Opciones de PDV y productos derivadas EXCLUSIVAMENTE de los registros sincronizados (sin catálogos cableados)
+  // Catálogo real de PDVs para Inventario y Degustación: combina `masterData.clientes` (`public."Clientes"`,
+  // incluyendo las 8 tiendas Makro delimitadas de Valencia/Centro) + PDVs observados en balances sincronizados.
+  const regionalMasterClientStores = useMemo(() => {
+    const rawClients = masterData?.clientes || [];
+    return rawClients.filter((c) => {
+      if (c.activo === false) return false;
+      const clientBucket = normalizeFieldRegionBucket(
+        String(
+          (c.metadata as Record<string, unknown> | undefined)?.region_codigo ||
+            c.sucursal ||
+            c.estado ||
+            ''
+        ),
+        `${c.nombre_comercial || c.razon_social || ''} ${c.zona || ''} ${c.ciudad || ''} ${c.estado || ''}`
+      );
+      if (allowedRegionBuckets && !allowedRegionBuckets.includes(clientBucket)) return false;
+      if (
+        invRegionFilter !== 'TODAS' &&
+        invRegionFilter !== 'ASSIGNED' &&
+        clientBucket !== invRegionFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [masterData?.clientes, allowedRegionBuckets, invRegionFilter, normalizeFieldRegionBucket]);
+
   const syncedStoreOptions = useMemo<string[]>(() => {
-    const names = new Set<string>();
+    const byUpper = new Map<string, string>();
     const add = (n?: string | null) => {
       const clean = String(n || '').trim();
-      if (clean && clean !== 'Punto de Venta' && clean !== 'PDV Sin Nombre') names.add(clean);
+      const upper = clean.toUpperCase();
+      if (!clean || clean === 'Punto de Venta' || clean === 'PDV Sin Nombre') return;
+      if (!byUpper.has(upper)) byUpper.set(upper, clean);
     };
+    regionalMasterClientStores.forEach((c) => add(c.nombre_comercial || c.razon_social));
     (module1Bundle?.inventorySampling || []).forEach((i) => add(i.storeName));
     (module1Bundle?.priceComparisons || []).forEach((p) => add(p.storeName));
     (module1Bundle?.tastingItems || []).forEach((t) => add(t.storeName));
-    return Array.from(names).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [module1Bundle]);
+
+    // Si existen sucursales delimitadas de Makro (ej. MAKRO SAN DIEGO, MAKRO FIN DE SIGLO...),
+    // ocultar el literal genérico ambiguo "MAKRO" de las opciones seleccionables.
+    const hasDelimitedMakro = Array.from(byUpper.keys()).some(
+      (k) => k.startsWith('MAKRO ') && k.length > 6
+    );
+    if (hasDelimitedMakro) {
+      byUpper.delete('MAKRO');
+    }
+
+    return Array.from(byUpper.values()).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [regionalMasterClientStores, module1Bundle]);
+
+  const inventoryStoreComboboxOptions = useMemo<SmartSearchComboboxOption[]>(() => {
+    const map = new Map<string, SmartSearchComboboxOption>();
+    for (const c of regionalMasterClientStores) {
+      const name = String(c.nombre_comercial || c.razon_social || '').trim();
+      if (!name) continue;
+      const upper = name.toUpperCase();
+      if (map.has(upper)) continue;
+      const isMakroBranch = upper.startsWith('MAKRO ');
+      map.set(upper, {
+        value: name,
+        label: name,
+        sublabel: [c.codigo_cliente, c.zona || c.estado].filter(Boolean).join(' • ') || undefined,
+        badge: isMakroBranch ? 'MAKRO' : undefined,
+        keywords: `${name} ${c.codigo_cliente || ''} ${c.zona || ''} ${c.estado || ''}`,
+        pinned: isMakroBranch,
+      });
+    }
+    for (const name of syncedStoreOptions) {
+      const upper = name.toUpperCase();
+      if (map.has(upper)) continue;
+      const isMakroBranch = upper.startsWith('MAKRO ');
+      map.set(upper, {
+        value: name,
+        label: name,
+        badge: isMakroBranch ? 'MAKRO' : 'PDV',
+        keywords: name,
+        pinned: isMakroBranch,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.pinned && !b.pinned) return -1;
+      if (!a.pinned && b.pinned) return 1;
+      return a.label.localeCompare(b.label, 'es');
+    });
+  }, [regionalMasterClientStores, syncedStoreOptions]);
 
   const officialFieldProducts = useMemo(() => {
     const src =
@@ -2624,16 +2701,52 @@ export const FieldPromotoraView: React.FC = () => {
     return module1Bundle?.inventorySampling || [];
   }, [module1Bundle]);
 
-  const inventoryPromoterOptions = useMemo<string[]>(() => {
-    const names = new Set<string>();
+  const inventoryFilterStoreOptions = useMemo<Array<{ name: string; count: number; isMakro: boolean }>>(() => {
+    const countsByUpper = new Map<string, { name: string; count: number }>();
     inventorySampling.forEach((inv) => {
       const invReg = normalizeFieldRegionBucket(inv.region, inv.zone);
       if (allowedRegionBuckets && !allowedRegionBuckets.includes(invReg)) return;
-      const clean = String(inv.promotora || '').trim();
-      if (clean) names.add(clean);
+      if (
+        invRegionFilter !== 'TODAS' &&
+        invRegionFilter !== 'ASSIGNED' &&
+        invReg !== invRegionFilter
+      ) {
+        return;
+      }
+      const clean = String(inv.storeName || '').trim();
+      if (!clean) return;
+      const upper = clean.toUpperCase();
+      const prev = countsByUpper.get(upper);
+      countsByUpper.set(upper, { name: prev?.name || clean, count: (prev?.count || 0) + 1 });
     });
-    return Array.from(names).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [inventorySampling, allowedRegionBuckets, normalizeFieldRegionBucket]);
+
+    // Garantizar que todas las tiendas Makro delimitadas del catálogo maestro de la región aparezcan en el filtro
+    for (const c of regionalMasterClientStores) {
+      const name = String(c.nombre_comercial || c.razon_social || '').trim();
+      const upper = name.toUpperCase();
+      if (upper.startsWith('MAKRO ') && !countsByUpper.has(upper)) {
+        countsByUpper.set(upper, { name, count: 0 });
+      }
+    }
+
+    return Array.from(countsByUpper.entries())
+      .map(([upper, info]) => ({
+        name: info.name,
+        count: info.count,
+        isMakro: upper.startsWith('MAKRO '),
+      }))
+      .sort((a, b) => {
+        if (a.isMakro && !b.isMakro) return -1;
+        if (!a.isMakro && b.isMakro) return 1;
+        return a.name.localeCompare(b.name, 'es');
+      });
+  }, [
+    inventorySampling,
+    regionalMasterClientStores,
+    allowedRegionBuckets,
+    invRegionFilter,
+    normalizeFieldRegionBucket,
+  ]);
 
   const filteredInventorySampling = useMemo<InventorySamplingRecord[]>(() => {
     const q = reportSearchQuery.trim().toLowerCase();
@@ -2649,8 +2762,14 @@ export const FieldPromotoraView: React.FC = () => {
         return false;
       }
       if (
+        invStoreFilter !== 'TODOS' &&
+        String(inv.storeName || '').trim().toUpperCase() !== invStoreFilter.trim().toUpperCase()
+      ) {
+        return false;
+      }
+      if (
         invPromoterFilter !== 'TODAS' &&
-        String(inv.promotora || '').trim().toLowerCase() !== invPromoterFilter.trim().toLowerCase()
+        canonicalStaffKey(inv.promotora || '') !== canonicalStaffKey(invPromoterFilter)
       ) {
         return false;
       }
@@ -2672,6 +2791,7 @@ export const FieldPromotoraView: React.FC = () => {
     inventorySampling,
     allowedRegionBuckets,
     invRegionFilter,
+    invStoreFilter,
     invPromoterFilter,
     invDateFrom,
     invDateTo,
@@ -3332,10 +3452,89 @@ export const FieldPromotoraView: React.FC = () => {
     resolveMemberRegion,
   ]);
 
+  // Directorio completo de promotoras para el filtro y cobertura de "Inventario y Degustación":
+  // incluye el 100% del padrón activo regional (incluso quienes tienen 0 balances) + cualquier promotora con balances.
+  const inventoryPromoterEntries = useMemo<
+    Array<{ name: string; count: number; category: StaffCategory | null; hasPortalAuth: boolean }>
+  >(() => {
+    const countsByKey = new Map<string, number>();
+    const rawNameByKey = new Map<string, string>();
+    inventorySampling.forEach((inv) => {
+      const invReg = normalizeFieldRegionBucket(inv.region, inv.zone);
+      if (allowedRegionBuckets && !allowedRegionBuckets.includes(invReg)) return;
+      if (
+        invRegionFilter !== 'TODAS' &&
+        invRegionFilter !== 'ASSIGNED' &&
+        invReg !== invRegionFilter
+      ) {
+        return;
+      }
+      const clean = String(inv.promotora || '').trim();
+      const key = canonicalStaffKey(clean);
+      if (!clean || !key) return;
+      countsByKey.set(key, (countsByKey.get(key) || 0) + 1);
+      if (!rawNameByKey.has(key)) rawNameByKey.set(key, clean);
+    });
+
+    const entriesByKey = new Map<
+      string,
+      { name: string; count: number; category: StaffCategory | null; hasPortalAuth: boolean }
+    >();
+    staffList.forEach((member) => {
+      const memberReg = resolveMemberRegion(member);
+      if (allowedRegionBuckets && !allowedRegionBuckets.includes(memberReg)) return;
+      if (
+        invRegionFilter !== 'TODAS' &&
+        invRegionFilter !== 'ASSIGNED' &&
+        memberReg !== invRegionFilter
+      ) {
+        return;
+      }
+      const key = member.canonicalKey || canonicalStaffKey(member.name, member.email);
+      if (!key || entriesByKey.has(key)) return;
+      entriesByKey.set(key, {
+        name: member.name,
+        count: countsByKey.get(key) || 0,
+        category: member.category,
+        hasPortalAuth: Boolean(member.authUserId),
+      });
+    });
+
+    countsByKey.forEach((count, key) => {
+      if (!entriesByKey.has(key)) {
+        entriesByKey.set(key, {
+          name: rawNameByKey.get(key) || key,
+          count,
+          category: null,
+          hasPortalAuth: true,
+        });
+      }
+    });
+
+    return Array.from(entriesByKey.values()).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  }, [
+    staffList,
+    inventorySampling,
+    allowedRegionBuckets,
+    invRegionFilter,
+    normalizeFieldRegionBucket,
+    resolveMemberRegion,
+  ]);
+
+  const inventoryPromoterOptions = useMemo<string[]>(
+    () => inventoryPromoterEntries.map((entry) => entry.name),
+    [inventoryPromoterEntries]
+  );
+
+  const inventoryZeroBalancePromoters = useMemo(
+    () => inventoryPromoterEntries.filter((entry) => entry.count === 0),
+    [inventoryPromoterEntries]
+  );
+
   useEffect(() => {
     const scopeToken = `${activeRegionScope ?? 'ALL'}:${activeCanonicalSucursal ?? 'NONE'}`;
     if (
-      activeSubTab === 'personal' &&
+      (activeSubTab === 'personal' || activeSubTab === 'informes' || activeSubTab === 'degustaciones') &&
       staffList.length === 0 &&
       !loadingPersonalCatalog &&
       fallbackLoadedScopeRef.current !== scopeToken
@@ -6031,16 +6230,35 @@ export const FieldPromotoraView: React.FC = () => {
                   )}
 
                   <select
+                    value={invStoreFilter}
+                    onChange={(e) => setInvStoreFilter(e.target.value)}
+                    aria-label="Filtrar inventario por tienda o Makro"
+                    data-testid="inv-store-select"
+                    className="min-h-[34px] px-2.5 py-1 rounded-xl bg-black border border-zinc-800 text-white text-xs font-medium focus:outline-none focus:border-red-600 max-w-[230px]"
+                  >
+                    <option value="TODOS">
+                      Todos los PDVs / Makros ({inventoryFilterStoreOptions.length})
+                    </option>
+                    {inventoryFilterStoreOptions.map((st) => (
+                      <option key={st.name} value={st.name}>
+                        {st.name} ({st.count})
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
                     value={invPromoterFilter}
                     onChange={(e) => setInvPromoterFilter(e.target.value)}
                     aria-label="Filtrar inventario por promotora"
                     data-testid="inv-promotora-select"
                     className="min-h-[34px] px-2.5 py-1 rounded-xl bg-black border border-zinc-800 text-white text-xs font-medium focus:outline-none focus:border-red-600"
                   >
-                    <option value="TODAS">Todas las promotoras ({inventoryPromoterOptions.length})</option>
-                    {inventoryPromoterOptions.map((name) => (
-                      <option key={name} value={name}>
-                        {name}
+                    <option value="TODAS">
+                      Todas las promotoras ({inventoryPromoterOptions.length})
+                    </option>
+                    {inventoryPromoterEntries.map((entry) => (
+                      <option key={entry.name} value={entry.name}>
+                        {entry.name} ({entry.count})
                       </option>
                     ))}
                   </select>
@@ -6065,6 +6283,7 @@ export const FieldPromotoraView: React.FC = () => {
                 </div>
 
                 {((!singleLockedRegionBucket && invRegionFilter !== defaultFieldRegionFilter) ||
+                  invStoreFilter !== 'TODOS' ||
                   invPromoterFilter !== 'TODAS' ||
                   invDateFrom !== '' ||
                   invDateTo !== '' ||
@@ -6074,6 +6293,7 @@ export const FieldPromotoraView: React.FC = () => {
                     data-testid="inv-clear-filters"
                     onClick={() => {
                       setInvRegionFilter(defaultFieldRegionFilter);
+                      setInvStoreFilter('TODOS');
                       setInvPromoterFilter('TODAS');
                       setInvDateFrom('');
                       setInvDateTo('');
@@ -6198,6 +6418,54 @@ export const FieldPromotoraView: React.FC = () => {
                   <p className="text-xs text-emerald-400/80 mt-1">Rotación efectiva durante degustación</p>
                 </div>
               </div>
+
+              {/* Cobertura del Padrón Activo de Promotoras (incluye promotoras sin balance aún) */}
+              {inventoryPromoterEntries.length > 0 && (
+                <div
+                  data-testid="inv-promoter-coverage-strip"
+                  className="bg-zinc-950/90 border border-zinc-800/90 rounded-xl px-4 py-3 flex flex-col gap-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-red-400" />
+                      Padrón activo visible: {inventoryPromoterEntries.length} promotoras
+                    </span>
+                    <div className="flex items-center gap-3 text-[11px] font-mono">
+                      <span className="text-emerald-400">
+                        Con balance: {inventoryPromoterEntries.length - inventoryZeroBalancePromoters.length}
+                      </span>
+                      <span className="text-amber-300">
+                        Sin reporte aún: {inventoryZeroBalancePromoters.length}
+                      </span>
+                    </div>
+                  </div>
+                  {inventoryZeroBalancePromoters.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-zinc-400 mr-1">Sin balances cargados:</span>
+                      {inventoryZeroBalancePromoters.map((p) => (
+                        <button
+                          key={p.name}
+                          type="button"
+                          onClick={() => setInvPromoterFilter(p.name)}
+                          title={
+                            p.hasPortalAuth
+                              ? 'Promotora activa con 0 balances en Inventario y Degustación'
+                              : 'Promotora activa aún sin acceso /portal aprovisionado'
+                          }
+                          className={`px-2 py-0.5 rounded-full text-[11px] border transition cursor-pointer ${
+                            invPromoterFilter === p.name
+                              ? 'bg-red-600/25 border-red-500 text-white font-semibold'
+                              : 'bg-zinc-900/90 border-zinc-700/80 text-zinc-300 hover:border-zinc-500'
+                          }`}
+                        >
+                          {p.name}
+                          {!p.hasPortalAuth ? ' · sin acceso /portal' : ''}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Tabla de 9 Columnas de Inventario y Degustación */}
               <div className="bg-slate-900/50 border border-slate-800 rounded-xl overflow-hidden shadow-2xl">
@@ -6449,19 +6717,20 @@ export const FieldPromotoraView: React.FC = () => {
                         </div>
                         <div className="md:col-span-2">
                           <label className="block text-xs text-slate-400 mb-1">Punto de Venta (PDV)</label>
-                          <input
-                            type="text"
-                            list="stores-datalist-inv"
+                          <SmartSearchCombobox
+                            testId="new-inv-store-select"
+                            searchTestId="new-inv-store-search"
+                            ariaLabel="Seleccionar Punto de Venta (PDV)"
                             value={newInventoryForm.storeName}
-                            onChange={(e) => setNewInventoryForm({ ...newInventoryForm, storeName: e.target.value })}
-                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                            required
+                            onChange={(nextStore) =>
+                              setNewInventoryForm({ ...newInventoryForm, storeName: nextStore })
+                            }
+                            options={inventoryStoreComboboxOptions}
+                            allowCustom
+                            searchPlaceholder="Buscar tienda o Makro delimitado (ej. MAKRO SAN DIEGO, MAKRO FIN DE SIGLO)..."
+                            panelMinWidth={320}
+                            triggerClassName="bg-slate-950 border-slate-700"
                           />
-                          <datalist id="stores-datalist-inv">
-                            {syncedStoreOptions.map((s) => (
-                              <option key={s} value={s} />
-                            ))}
-                          </datalist>
                         </div>
                         <div className="md:col-span-2">
                           <label className="block text-xs text-slate-400 mb-1">Producto Degustado / Auditado</label>

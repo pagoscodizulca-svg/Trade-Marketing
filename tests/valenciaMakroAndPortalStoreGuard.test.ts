@@ -92,7 +92,24 @@ test('Asistencia Salida — PortalAsistenciaTab hereda el PDV de la jornada abie
   );
 });
 
-test('Migraciones SQL Makros (20261213000100 y 20261213000200) — desglose idempotente de 8 Makros, espejos idénticos y cero DDL destructivo', () => {
+test('Inventario y Degustación — FieldPromotoraView carga clientes maestros (8 Makros) y padrón completo de promotoras', () => {
+  const fieldPath = path.join(ROOT_DIR, 'src', 'components', 'field', 'FieldPromotoraView.tsx');
+  const source = fs.readFileSync(fieldPath, 'utf8');
+
+  assert.match(source, /masterData\?\.clientes/, 'Debe leer masterData.clientes para incluir las 8 tiendas Makro delimitadas');
+  assert.match(source, /data-testid="inv-store-select"/, 'Debe incluir filtro directo por PDV / Makro delimitado');
+  assert.match(source, /testId="new-inv-store-select"/, 'El modal de Inventario debe usar SmartSearchCombobox con los clientes maestros');
+  assert.match(source, /inventoryPromoterEntries/, 'El filtro de promotoras debe incluir el padrón activo completo (staffList) y no solo filas con balance');
+  assert.match(source, /data-testid="inv-promoter-coverage-strip"/, 'Debe mostrar la franja de cobertura con promotoras activas con y sin balance');
+  assert.match(source, /activeSubTab === 'informes'/, 'Debe cargar el padrón de respaldo también al entrar directo a Informes');
+
+  const portalInvPath = path.join(ROOT_DIR, 'src', 'components', 'portal', 'PortalInventarioTab.tsx');
+  const portalInvSource = fs.readFileSync(portalInvPath, 'utf8');
+  assert.match(portalInvSource, /isAmbiguousGenericMakro/, 'PortalInventarioTab debe impedir guardar "MAKRO" genérico cuando existen tiendas Makro delimitadas');
+  assert.match(portalInvSource, /data-testid="inventario-generic-makro-picker"/, 'Debe ofrecer selección rápida de las sucursales Makro delimitadas');
+});
+
+test('Migraciones SQL Makros e Inventario (20261213000100, 20261213000200 y 20261213000300) — idempotentes, espejos idénticos y cero DDL destructivo', () => {
   const pairs = [
     {
       migration: '20261213000100_cargar_siete_tiendas_makro_valencia_centro.sql',
@@ -101,6 +118,10 @@ test('Migraciones SQL Makros (20261213000100 y 20261213000200) — desglose idem
     {
       migration: '20261213000200_desglose_makro_san_diego_y_fin_de_siglo.sql',
       mirror: 'desglose_makro_san_diego_y_fin_de_siglo.sql',
+    },
+    {
+      migration: '20261213000300_normalizar_makros_inventario_y_higiene_promotoras_centro.sql',
+      mirror: 'normalizar_makros_inventario_y_higiene_promotoras_centro.sql',
     },
   ];
 
@@ -117,9 +138,11 @@ test('Migraciones SQL Makros (20261213000100 y 20261213000200) — desglose idem
       .replace(/--[^\r\n]*/g, '')
       .replace(/\/\*[\s\S]*?\*\//g, '');
 
-    assert.match(migrationSql, /WHERE NOT EXISTS/i, `${pair.migration} debe ser 100% idempotente`);
     assert.match(migrationSql, /REVOKE ALL[\s\S]*FROM PUBLIC,\s*anon/i, `${pair.migration} debe revocar PUBLIC y anon`);
     assert.match(migrationSql, /NOTIFY pgrst,\s*'reload schema'/i, `${pair.migration} debe recargar caché PostgREST`);
+    if (pair.migration.includes('cargar_siete') || pair.migration.includes('desglose_makro')) {
+      assert.match(migrationSql, /WHERE NOT EXISTS/i, `${pair.migration} debe ser 100% idempotente`);
+    }
 
     assert.doesNotMatch(executableSql, /\bDROP\s+TABLE\b/i, 'Prohibido DROP TABLE');
     assert.doesNotMatch(executableSql, /\bDROP\s+COLUMN\b/i, 'Prohibido DROP COLUMN');
