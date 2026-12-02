@@ -82,9 +82,16 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
   const todayYmd = getCaracasTodayYmd();
   const [initialDraft] = useState(() => loadPortalAsistenciaDraft());
   const hasPreservedDraftSlotRef = useRef(Boolean(initialDraft?.selectedSlot));
+  const activeStoreRef = useRef<string>(activeStore);
+  const userClearedStoreRef = useRef<boolean>(false);
+  const storeSectionRef = useRef<HTMLDivElement | null>(null);
   const [selectedZona, setSelectedZona] = useState<string>(
     initialDraft?.selectedZona || context.direccion || context.region
   );
+
+  useEffect(() => {
+    activeStoreRef.current = activeStore;
+  }, [activeStore]);
   const [todayState, setTodayState] = useState<PortalTodayAttendanceState>({
     jornada: null,
     evidencias: [],
@@ -291,6 +298,19 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
       });
       setTodayState(data);
 
+      // Si la promotora ya abrió jornada hoy (p. ej. registró Ingreso y vuelve para cargar Salida),
+      // heredar automáticamente el PDV de su propia jornada abierta cuando el selector esté vacío.
+      const todayShiftPdv = String(data.jornada?.pdv_nombre || '').trim();
+      if (todayShiftPdv && !activeStoreRef.current.trim() && !userClearedStoreRef.current) {
+        activeStoreRef.current = todayShiftPdv;
+        savePortalActiveStore(todayShiftPdv);
+        onActiveStoreChange(todayShiftPdv);
+      }
+      const todayShiftZona = String(data.jornada?.zona || '').trim();
+      if (todayShiftZona) {
+        setSelectedZona((curr) => curr || todayShiftZona);
+      }
+
       const profileNow = data.jornada?.perfil_aplicado || context.perfilAsistencia;
       const slotsNow: readonly SlotFotoAsistencia[] =
         profileNow === 'EVENTUAL' ? SLOTS_FOTO_EVENTUAL : SLOTS_FOTO_FIJA;
@@ -306,7 +326,13 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
     } finally {
       setIsSyncing(false);
     }
-  }, [context.authUserId, context.perfilAsistencia, context.promotoraId, todayYmd]);
+  }, [
+    context.authUserId,
+    context.perfilAsistencia,
+    context.promotoraId,
+    onActiveStoreChange,
+    todayYmd,
+  ]);
 
   useEffect(() => {
     void syncTodayAttendance();
@@ -439,15 +465,31 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
     }
   };
 
+  const effectiveActiveStore =
+    activeStore.trim() ||
+    (!userClearedStoreRef.current ? String(todayState.jornada?.pdv_nombre || '').trim() : '');
+
+  const scrollToStoreSelector = useCallback(() => {
+    storeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
+
   const handleSubmitAttendance = async () => {
     if (isSubmitting || isSubmittingRef.current) return;
     setSubmitError(null);
     setSubmitErrorCategory(null);
 
-    if (!activeStore.trim()) {
+    const resolvedStore = effectiveActiveStore;
+    if (!resolvedStore) {
       setSubmitErrorCategory('VALIDATION_ERROR');
-      setSubmitError('Selecciona el Punto de Venta (PDV) antes de certificar asistencia.');
+      setSubmitError(
+        'Selecciona primero tu Punto de Venta (PDV) arriba antes de certificar asistencia.'
+      );
+      scrollToStoreSelector();
       return;
+    }
+    if (!activeStore.trim()) {
+      savePortalActiveStore(resolvedStore);
+      onActiveStoreChange(resolvedStore);
     }
     if (!selectedFile) {
       setSubmitErrorCategory('VALIDATION_ERROR');
@@ -472,7 +514,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
       const result = await submitPortalAttendanceEvidence({
         context,
         slotFoto: selectedSlot,
-        pdvNombre: activeStore.trim(),
+        pdvNombre: resolvedStore,
         zona: selectedZona,
         lat: resolvedLoc.lat,
         lng: resolvedLoc.lng,
@@ -486,7 +528,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
       const timeVe = formatServerTimestampCaracas(result.evidencia.capturado_en_servidor);
       setSavedSummary({
         slot: selectedSlot,
-        store: activeStore.trim(),
+        store: resolvedStore,
         timeVe,
         gps: {
           lat: resolvedLoc.lat,
@@ -507,7 +549,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
           const fallbackLoc = gpsLocation;
           await enqueuePortalAttendanceAction({
             slotFoto: selectedSlot,
-            pdvNombre: activeStore.trim(),
+            pdvNombre: resolvedStore,
             zona: selectedZona,
             lat: fallbackLoc?.lat ?? null,
             lng: fallbackLoc?.lng ?? null,
@@ -518,7 +560,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
           });
           setSavedSummary({
             slot: selectedSlot,
-            store: activeStore.trim(),
+            store: resolvedStore,
             timeVe: 'En cola offline (se sincronizará al volver la señal)',
             gps: {
               lat: fallbackLoc?.lat ?? 0,
@@ -564,7 +606,10 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
   return (
     <div className="space-y-4 pb-6" data-testid="portal-asistencia-tab">
       {/* Encabezado y Selector de PDV */}
-      <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 shadow-xl space-y-3">
+      <div
+        ref={storeSectionRef}
+        className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 shadow-xl space-y-3"
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-red-600/20 border border-red-500/40 text-red-500 flex items-center justify-center shrink-0">
@@ -588,8 +633,13 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
           <PortalStoreSelector
             value={activeStore}
             onChange={(storeName, client) => {
+              userClearedStoreRef.current = !storeName.trim();
               savePortalActiveStore(storeName);
               onActiveStoreChange(storeName);
+              if (storeName.trim() && submitErrorCategory === 'VALIDATION_ERROR') {
+                setSubmitError(null);
+                setSubmitErrorCategory(null);
+              }
               if (client?.zona) setSelectedZona(client.zona);
             }}
             clients={clients}
@@ -1135,22 +1185,52 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
             </div>
           )}
 
+          {selectedFile && !effectiveActiveStore && (
+            <div
+              role="status"
+              data-testid="portal-asistencia-missing-store-hint"
+              className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/50 text-amber-200 text-xs flex items-center justify-between gap-2"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Falta elegir tu <strong>Punto de Venta (PDV)</strong> arriba para guardar esta
+                  foto.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={scrollToStoreSelector}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-black text-[10px] uppercase tracking-wider shrink-0 cursor-pointer"
+              >
+                Elegir PDV
+              </button>
+            </div>
+          )}
+
           {/* Botón Final Certificar & Guardar Asistencia */}
           <button
             type="button"
             data-testid="portal-asistencia-submit"
             onClick={() => void handleSubmitAttendance()}
-            disabled={!selectedFile || !activeStore.trim() || isSubmitting}
+            disabled={!selectedFile || isSubmitting}
             className={`w-full py-4 rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all ${
-              !selectedFile || !activeStore.trim() || isSubmitting
+              !selectedFile || isSubmitting
                 ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed'
-                : 'bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white shadow-red-600/30 cursor-pointer'
+                : !effectiveActiveStore
+                  ? 'bg-amber-700/80 hover:bg-amber-600 text-white border border-amber-400/60 cursor-pointer'
+                  : 'bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white shadow-red-600/30 cursor-pointer'
             }`}
           >
             {isSubmitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 <span>Certificando Asistencia...</span>
+              </>
+            ) : !effectiveActiveStore && selectedFile ? (
+              <>
+                <AlertTriangle className="w-4 h-4" />
+                <span>Selecciona el PDV Arriba para Guardar</span>
               </>
             ) : (
               <>
