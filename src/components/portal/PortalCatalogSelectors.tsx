@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Package, Plus, Search, Store, X } from 'lucide-react';
 import {
+  clearPortalActiveStore,
   savePortalActiveStore,
   type PortalClientOption,
   type PortalProductOption,
@@ -149,7 +150,7 @@ export const PortalStoreSelector: React.FC<PortalStoreSelectorProps> = ({
               }}
               placeholder={
                 clients.length > 0
-                  ? `Buscar entre ${clients.length.toLocaleString('es-VE')} clientes / PDVs...`
+                  ? `Selecciona tu PDV entre ${clients.length.toLocaleString('es-VE')} clientes (ej. Makro)...`
                   : 'Buscar o escribir Punto de Venta...'
               }
               className="w-full bg-[#171717] border border-neutral-800 focus:border-red-500 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-neutral-500 focus:outline-none font-medium"
@@ -160,6 +161,10 @@ export const PortalStoreSelector: React.FC<PortalStoreSelectorProps> = ({
                 aria-label="Limpiar tienda"
                 onClick={() => {
                   setSearch('');
+                  if (value) {
+                    clearPortalActiveStore();
+                    onChange('');
+                  }
                   setIsDropdownOpen(true);
                 }}
                 className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-white cursor-pointer"

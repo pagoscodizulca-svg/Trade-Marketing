@@ -276,7 +276,9 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
         if (!active) return;
         setPortalClients(cls);
         setPortalProducts(prods);
-        setActiveStore((prev) => prev || cls[0]?.nombre || '');
+        // Jamás autoseleccionar cls[0] alfabéticamente (p. ej. "ABASTO ANAIS VI, C.A.");
+        // la promotora debe elegir explícitamente su PDV real (o conservar uno ya seleccionado).
+        setActiveStore((prev) => prev.trim());
       });
     });
 

@@ -28,7 +28,8 @@ import {
 } from '../utils/bimonetaryPriceMath';
 import { OFFICIAL_PORTAL_PRODUCT_OPTIONS } from '../data/officialTradeProductsCatalog';
 
-export const PORTAL_ACTIVE_STORE_STORAGE_KEY = 'codizulca_portal_active_store_v2';
+const LEGACY_PORTAL_ACTIVE_STORE_STORAGE_KEY = 'codizulca_portal_active_store_v2';
+export const PORTAL_ACTIVE_STORE_STORAGE_KEY = 'codizulca_portal_active_store_v3';
 export const PORTAL_ASISTENCIA_DRAFT_STORAGE_KEY = 'codizulca_asistencia_draft_v1';
 const PORTAL_ASISTENCIA_DRAFT_TTL_MS = 30 * 60 * 1000; // 30 min para sobrevivir recargas de cámara nativa Android
 
@@ -418,30 +419,63 @@ export function getCaracasClockAndPunctuality(dateInput?: Date | string): Portal
 export function getSavedPortalActiveStore(): string {
   if (typeof window === 'undefined') return '';
   try {
+    // Purgar clave legada v2 que pudo quedar contaminada por la autoselección alfabética cls[0]
+    window.localStorage.removeItem(LEGACY_PORTAL_ACTIVE_STORE_STORAGE_KEY);
     return (window.localStorage.getItem(PORTAL_ACTIVE_STORE_STORAGE_KEY) || '').trim();
   } catch {
     return '';
   }
 }
 
+export function clearPortalActiveStore(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LEGACY_PORTAL_ACTIVE_STORE_STORAGE_KEY);
+    window.localStorage.removeItem(PORTAL_ACTIVE_STORE_STORAGE_KEY);
+  } catch {
+    // Ignorar error de acceso a localStorage
+  }
+}
+
 export function savePortalActiveStore(storeName: string): void {
   if (typeof window === 'undefined') return;
   const clean = String(storeName || '').trim();
-  if (!clean) return;
   try {
+    window.localStorage.removeItem(LEGACY_PORTAL_ACTIVE_STORE_STORAGE_KEY);
+    if (!clean) {
+      window.localStorage.removeItem(PORTAL_ACTIVE_STORE_STORAGE_KEY);
+      return;
+    }
     window.localStorage.setItem(PORTAL_ACTIVE_STORE_STORAGE_KEY, clean);
   } catch {
     // Ignorar error de cuota localStorage
   }
 }
 
-function inferRegionFromText(rawRegion?: string | null, rawSucursal?: string | null, direccion?: string | null): 'Occidente' | 'Valencia' {
-  const reg = String(rawRegion || '').trim().toLowerCase();
-  if (reg === 'valencia' || reg === 'centro') return 'Valencia';
+export function inferRegionFromText(
+  rawRegion?: string | null,
+  rawSucursal?: string | null,
+  direccion?: string | null
+): 'Occidente' | 'Valencia' {
+  const reg = String(rawRegion || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (reg === 'valencia' || reg === 'centro' || reg === 'capital' || reg === 'andes') {
+    return 'Valencia';
+  }
   if (reg === 'occidente' || reg === 'zulia') return 'Occidente';
   const suc = String(rawSucursal || '').trim().toUpperCase();
-  if (suc === 'VALENCIA' || suc === 'CENTRO') return 'Valencia';
-  if (/valencia|carabobo|maracay|naguanagua|san diego|guacara/i.test(String(direccion || ''))) {
+  if (suc === 'VALENCIA' || suc === 'CENTRO' || suc === 'CAPITAL') return 'Valencia';
+  const normalizedAddr = String(direccion || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (
+    /valencia|carabobo|maracay|aragua|naguanagua|san diego|fin de siglo|guacara|turmero|el saman|caracas|distrito capital|miranda|urbina|yaguara|altagracia/i.test(
+      normalizedAddr
+    )
+  ) {
     return 'Valencia';
   }
   return 'Occidente';
@@ -534,10 +568,11 @@ export async function fetchPortalClientsCatalog(
     const mapped: PortalClientOption[] = raw
       .filter((c) => Boolean(c.nombre_comercial || c.razon_social))
       .map((c) => {
+        const meta = c.metadata as Record<string, unknown> | undefined;
         const reg = inferRegionFromText(
-          String((c.metadata as Record<string, unknown> | undefined)?.region || ''),
+          String(meta?.region_codigo || meta?.region || ''),
           c.sucursal,
-          c.ciudad || c.direccion || c.estado || ''
+          `${c.nombre_comercial || c.razon_social || ''} ${c.zona || ''} ${c.ciudad || ''} ${c.direccion || ''} ${c.estado || ''}`
         );
         return {
           id: String(c.id),

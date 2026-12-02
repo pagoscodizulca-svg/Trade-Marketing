@@ -712,12 +712,12 @@ export function inferCanonicalSucursalFromText(rawText: unknown): CanonicalSucur
     .trim();
   if (!norm) return null;
 
-  // Prioridad explícita para tiendas Makro y municipios de Carabobo / Aragua / Centro
+  // Prioridad explícita para las 7 tiendas Makro de Valencia/Centro y municipios del eje Centro
   if (
-    /\bmakro\s+(san diego|naguanagua|el saman|saman|turmero|maracay|valencia|la urbina|la yaguara|guarenas|charallave)\b/.test(
+    /\bmakro\s+(urbina|la urbina|altagracias caracas|altagracias|altagracia|la yaguara|yaguara|turmero|el saman|saman|naguanagua|san diego y fin de siglo|san diego|fin de siglo|maracay|valencia|guarenas|charallave)\b/.test(
       norm
     ) ||
-    /\b(san diego|naguanagua|el saman|saman maracay|turmero|maracay|aragua|carabobo|valencia|guacara|tocuyito|los guayos|paraparal|puerto cabello|mariara|bejuma|moron|cagua|la victoria|villa de cura|santa cruz|palo negro|el limon|cojedes|san carlos|tinaquillo|guarico|caracas|distrito capital|miranda|la guaira|vargas|tachira|san cristobal|merida|barinas|el vigia|andes)\b/.test(
+    /\b(san diego|fin de siglo|naguanagua|el saman|saman maracay|turmero|maracay|aragua|carabobo|valencia|guacara|tocuyito|los guayos|paraparal|puerto cabello|mariara|bejuma|moron|cagua|la victoria|villa de cura|santa cruz|palo negro|el limon|cojedes|san carlos|tinaquillo|guarico|caracas|distrito capital|miranda|la urbina|la yaguara|la guaira|vargas|tachira|san cristobal|merida|barinas|el vigia|andes)\b/.test(
       norm
     )
   ) {
