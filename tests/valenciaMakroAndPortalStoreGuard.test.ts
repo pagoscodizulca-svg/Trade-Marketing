@@ -109,7 +109,7 @@ test('Inventario y Degustación — FieldPromotoraView carga clientes maestros (
   assert.match(portalInvSource, /data-testid="inventario-generic-makro-picker"/, 'Debe ofrecer selección rápida de las sucursales Makro delimitadas');
 });
 
-test('Migraciones SQL Makros e Inventario (20261213000100, 20261213000200 y 20261213000300) — idempotentes, espejos idénticos y cero DDL destructivo', () => {
+test('Migraciones SQL Makros e Inventario (20261213000100 a 20261213000400) — idempotentes, espejos idénticos y cero DDL destructivo', () => {
   const pairs = [
     {
       migration: '20261213000100_cargar_siete_tiendas_makro_valencia_centro.sql',
@@ -122,6 +122,10 @@ test('Migraciones SQL Makros e Inventario (20261213000100, 20261213000200 y 2026
     {
       migration: '20261213000300_normalizar_makros_inventario_y_higiene_promotoras_centro.sql',
       mirror: 'normalizar_makros_inventario_y_higiene_promotoras_centro.sql',
+    },
+    {
+      migration: '20261213000400_reemplazar_abasto_anais_por_makro_urbina_centro.sql',
+      mirror: 'reemplazar_abasto_anais_por_makro_urbina_centro.sql',
     },
   ];
 
