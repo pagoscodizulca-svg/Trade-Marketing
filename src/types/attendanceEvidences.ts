@@ -140,7 +140,7 @@ export interface AsistenciaJornadaDbRow {
   pdv_nombre: string;
   zona: string;
   region?: 'Occidente' | 'Valencia' | string | null;
-  sucursal?: 'ZULIA' | 'VALENCIA' | 'CENTRO' | 'ORIENTE' | 'CAPITAL' | null;
+  sucursal?: 'OCCIDENTE' | 'ZULIA' | 'VALENCIA' | 'CENTRO' | 'ORIENTE' | 'CAPITAL' | null;
   opened_at_server: string;
   updated_at_server: string;
   opened_by_uid: string | null;
@@ -163,7 +163,7 @@ export interface AsistenciaEvidenciaDbRow {
   gps_accuracy: number | null;
   location_source?: AttendanceLocationSource | null;
   region?: 'Occidente' | 'Valencia' | string | null;
-  sucursal?: 'ZULIA' | 'VALENCIA' | 'CENTRO' | 'ORIENTE' | 'CAPITAL' | null;
+  sucursal?: 'OCCIDENTE' | 'ZULIA' | 'VALENCIA' | 'CENTRO' | 'ORIENTE' | 'CAPITAL' | null;
   capturado_en_servidor: string;
   cargado_por_uid: string | null;
   cargado_por_rol: 'promotora' | 'coordinadora' | 'admin';
@@ -256,6 +256,21 @@ export function getCaracasTodayYmd(now: Date = new Date()): string {
     day: '2-digit',
   });
   return formatter.format(now);
+}
+
+/** Desplaza una fecha calendario YYYY-MM-DD una cantidad entera de días sin deriva horaria. */
+export function shiftIsoDateYmd(ymd: string, deltaDays: number): string {
+  if (!isValidCalendarYmd(ymd) || !Number.isFinite(deltaDays)) return ymd;
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + Math.trunc(deltaDays)));
+  const yy = String(dt.getUTCFullYear()).padStart(4, '0');
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+export function getCaracasYesterdayYmd(now: Date = new Date()): string {
+  return shiftIsoDateYmd(getCaracasTodayYmd(now), -1);
 }
 
 export function formatServerTimestampCaracas(

@@ -292,21 +292,24 @@ export async function fetchBatchEvidenceSignedUrls(
   if (unresolvedWithPaths.length > 0 && isSupabaseConfigured) {
     try {
       const client = getSupabaseClient();
-      const { data, error } = await client.storage
-        .from('asistencia-evidencias')
-        .createSignedUrls(
-          unresolvedWithPaths.map((x) => x.path),
-          900
-        );
-      if (!error && Array.isArray(data)) {
-        const expiresAtIso = new Date(Date.now() + 900 * 1000).toISOString();
-        data.forEach((entry, index) => {
-          const target = unresolvedWithPaths[index];
-          if (target && entry?.signedUrl) {
-            rememberEvidenceSignedUrl(target.id, entry.signedUrl, expiresAtIso);
-            result[target.id] = entry.signedUrl;
-          }
-        });
+      const expiresAtIso = new Date(Date.now() + 900 * 1000).toISOString();
+      for (let idx = 0; idx < unresolvedWithPaths.length; idx += 60) {
+        const chunk = unresolvedWithPaths.slice(idx, idx + 60);
+        const { data, error } = await client.storage
+          .from('asistencia-evidencias')
+          .createSignedUrls(
+            chunk.map((x) => x.path),
+            900
+          );
+        if (!error && Array.isArray(data)) {
+          data.forEach((entry, index) => {
+            const target = chunk[index];
+            if (target && entry?.signedUrl) {
+              rememberEvidenceSignedUrl(target.id, entry.signedUrl, expiresAtIso);
+              result[target.id] = entry.signedUrl;
+            }
+          });
+        }
       }
     } catch {
       // Silencioso si no hay sesión o Storage no está listo
@@ -399,6 +402,7 @@ export function buildDailyPromotoraAttendanceViewModels(params: {
     (s) => s.status === 'Activo' && (s.category === 'fija' || s.category === 'eventual')
   );
 
+  // Índice restringido a Fija/Eventual para proyección legacy y tarjetas sin registro (0/2 o 0/4)
   const staffById = new Map<string, StaffMemberRecord>();
   const staffByNameKey = new Map<string, StaffMemberRecord>();
   for (const s of eligibleStaff) {
@@ -406,6 +410,18 @@ export function buildDailyPromotoraAttendanceViewModels(params: {
     const nameKey = normalizeStaffTextKey(s.name);
     if (nameKey && !staffByNameKey.has(nameKey)) {
       staffByNameKey.set(nameKey, s);
+    }
+  }
+
+  // Índice completo de personal activo (incluye Merchandising) para enriquecer jornadas oficiales reales en Supabase
+  const activeStaffById = new Map<string, StaffMemberRecord>();
+  const activeStaffByNameKey = new Map<string, StaffMemberRecord>();
+  for (const s of params.staffMembers) {
+    if (s.status !== 'Activo') continue;
+    activeStaffById.set(s.id, s);
+    const nameKey = normalizeStaffTextKey(s.name);
+    if (nameKey && !activeStaffByNameKey.has(nameKey)) {
+      activeStaffByNameKey.set(nameKey, s);
     }
   }
 
@@ -430,6 +446,7 @@ export function buildDailyPromotoraAttendanceViewModels(params: {
     if (cleanReg === 'occidente' || cleanReg === 'zulia') return 'Occidente';
     const cleanSuc = String(rawSucursal || '').trim().toUpperCase();
     if (cleanSuc === 'VALENCIA' || cleanSuc === 'CENTRO') return 'Valencia';
+    if (cleanSuc === 'OCCIDENTE' || cleanSuc === 'ZULIA') return 'Occidente';
     if (staffRegion === 'Valencia') return 'Valencia';
     return 'Occidente';
   };
@@ -438,9 +455,9 @@ export function buildDailyPromotoraAttendanceViewModels(params: {
     if (cleanSelectedDate && j.fecha_jornada !== cleanSelectedDate) continue;
 
     const staff =
-      staffById.get(j.promotora_id) ||
-      (j.promotora_ref_id != null ? staffById.get(String(j.promotora_ref_id)) : undefined) ||
-      staffByNameKey.get(normalizeStaffTextKey(j.promotora_nombre));
+      activeStaffById.get(j.promotora_id) ||
+      (j.promotora_ref_id != null ? activeStaffById.get(String(j.promotora_ref_id)) : undefined) ||
+      activeStaffByNameKey.get(normalizeStaffTextKey(j.promotora_nombre));
     const resolved = resolveEffectiveAttendanceProfile({
       historicalSnapshotProfile: j.perfil_aplicado,
       currentMasterCategory: staff?.category ?? null,

@@ -5,6 +5,8 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   History,
   Loader2,
@@ -18,6 +20,7 @@ import {
   Sun,
   Sunset,
   UploadCloud,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -28,6 +31,7 @@ import {
   type DailyPromotoraAttendanceViewModel,
   getCaracasTodayYmd,
   type PerfilAsistencia,
+  shiftIsoDateYmd,
   SLOT_FOTO_CATALOG,
   type SlotFotoAsistencia,
   type SlotFotoMetadata,
@@ -140,6 +144,101 @@ export function filterAttendanceViewModels(
     return filtered.slice(0, Math.max(0, Math.trunc(options.cardLimit)));
   }
   return filtered;
+}
+
+export interface AttendancePromotoraSummaryRow {
+  promotoraId: string;
+  promotoraNombre: string;
+  region: 'Occidente' | 'Valencia';
+  perfilAplicado: PerfilAsistencia;
+  jornadasEvaluadas: number;
+  completas: number;
+  incompletas: number;
+  sinRegistro: number;
+  totalFotos: number;
+  primeraFecha: string;
+  ultimaFecha: string;
+  pdvs: string[];
+}
+
+/**
+ * Resume un universo filtrado de jornadas de asistencia por promotora
+ * (días evaluados, cumplimiento completo vs parcial, evidencias fotográficas y PDVs visitados).
+ */
+export function summarizeAttendanceByPromotora(
+  items: readonly DailyPromotoraAttendanceViewModel[]
+): AttendancePromotoraSummaryRow[] {
+  const map = new Map<
+    string,
+    {
+      row: AttendancePromotoraSummaryRow;
+      pdvSet: Set<string>;
+    }
+  >();
+
+  for (const item of items) {
+    if (!item) continue;
+    const key = item.promotoraId || item.promotoraNombre;
+    let acc = map.get(key);
+    if (!acc) {
+      acc = {
+        row: {
+          promotoraId: item.promotoraId,
+          promotoraNombre: item.promotoraNombre,
+          region: item.region === 'Valencia' ? 'Valencia' : 'Occidente',
+          perfilAplicado: item.perfilAplicado,
+          jornadasEvaluadas: 0,
+          completas: 0,
+          incompletas: 0,
+          sinRegistro: 0,
+          totalFotos: 0,
+          primeraFecha: item.fechaJornada,
+          ultimaFecha: item.fechaJornada,
+          pdvs: [],
+        },
+        pdvSet: new Set<string>(),
+      };
+      map.set(key, acc);
+    }
+
+    const r = acc.row;
+    r.jornadasEvaluadas += 1;
+    if (item.compliance.status === 'COMPLETA') {
+      r.completas += 1;
+    } else if (item.compliance.status === 'INCOMPLETA') {
+      r.incompletas += 1;
+    } else {
+      r.sinRegistro += 1;
+    }
+    r.totalFotos += item.compliance.uploadedCount;
+    if (item.fechaJornada && (!r.primeraFecha || item.fechaJornada < r.primeraFecha)) {
+      r.primeraFecha = item.fechaJornada;
+    }
+    if (item.fechaJornada && (!r.ultimaFecha || item.fechaJornada > r.ultimaFecha)) {
+      r.ultimaFecha = item.fechaJornada;
+    }
+
+    const addPdv = (raw?: string | null) => {
+      const clean = String(raw || '').trim();
+      if (!clean || clean === 'PDV por definir' || clean === 'PDV') return;
+      if (!acc!.pdvSet.has(clean)) {
+        acc!.pdvSet.add(clean);
+        r.pdvs.push(clean);
+      }
+    };
+    addPdv(item.pdvNombre);
+    for (const ev of Object.values(item.evidencesBySlot ?? {})) {
+      addPdv(ev?.pdvNombre);
+    }
+  }
+
+  return Array.from(map.values())
+    .map((entry) => entry.row)
+    .sort((a, b) => {
+      if (b.totalFotos !== a.totalFotos) return b.totalFotos - a.totalFotos;
+      if (b.jornadasEvaluadas !== a.jornadasEvaluadas) return b.jornadasEvaluadas - a.jornadasEvaluadas;
+      return a.promotoraNombre.localeCompare(b.promotoraNombre, 'es');
+    });
 }
 
 export interface AttendanceVisualBlockSpec {
@@ -362,8 +461,12 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
     : lockedRegion ?? globalScopedRegionFilter ?? 'TODAS';
 
   const todayCaracasYmd = useMemo(() => getCaracasTodayYmd(), []);
+  const yesterdayCaracasYmd = useMemo(
+    () => shiftIsoDateYmd(todayCaracasYmd, -1),
+    [todayCaracasYmd]
+  );
 
-  // Por defecto abrimos en la jornada de hoy (America/Caracas), con conmutador de 1 clic hacia Historial Registrado
+  // Por defecto abrimos en la jornada de hoy (America/Caracas), con conmutador de 1 clic hacia "Ayer hacia atrás" o Historial Completo
   const [dateFilterMode, setDateFilterMode] = useState<'fecha' | 'historial'>('fecha');
   const [selectedDateYmd, setSelectedDateYmd] = useState<string>(todayCaracasYmd);
   const [dateFrom, setDateFrom] = useState<string>('');
@@ -373,7 +476,31 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
   );
   const [promoterFilter, setPromoterFilter] = useState<string>('TODAS');
   const [profileFilter, setProfileFilter] = useState<'TODOS' | PerfilAsistencia>('TODOS');
+  // 0 = sin límite (todas las tarjetas); en modo fecha arranca en 30 y al pasar a historial carga todas sin truncar
   const [cardLimit, setCardLimit] = useState<number>(30);
+  const [showSummaryTable, setShowSummaryTable] = useState<boolean>(false);
+
+  const isYesterdayBackPresetActive =
+    dateFilterMode === 'historial' && dateFrom === '' && dateTo === yesterdayCaracasYmd;
+
+  const handleSelectDateMode = useCallback(() => {
+    setDateFilterMode('fecha');
+  }, []);
+
+  const handleSelectYesterdayBackMode = useCallback(() => {
+    setDateFilterMode('historial');
+    setDateFrom('');
+    setDateTo(yesterdayCaracasYmd);
+    setCardLimit(0);
+    setShowSummaryTable(true);
+  }, [yesterdayCaracasYmd]);
+
+  const handleSelectAllHistoryMode = useCallback(() => {
+    setDateFilterMode('historial');
+    setDateFrom('');
+    setDateTo('');
+    setCardLimit(0);
+  }, []);
 
   useEffect(() => {
     if (lockedRegion) {
@@ -473,32 +600,13 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
     effectiveAllowedRegionCodes,
   ]);
 
-  // Métricas KPI superiores basadas en el universo de la región activa (sin "Pausas de Almuerzo")
-  const kpiStats = useMemo(() => {
-    const fijas = allViewModels.filter((m) => m.perfilAplicado === 'FIJA');
-    const eventuales = allViewModels.filter((m) => m.perfilAplicado === 'EVENTUAL');
-    const fijasCompletas = fijas.filter((m) => m.compliance.status === 'COMPLETA').length;
-    const eventualesCompletas = eventuales.filter(
-      (m) => m.compliance.status === 'COMPLETA'
-    ).length;
-    const totalEvidencias = allViewModels.reduce(
-      (acc, m) => acc + m.compliance.uploadedCount,
-      0
-    );
-
-    return {
-      totalJornadas: allViewModels.length,
-      fijasTotal: fijas.length,
-      fijasCompletas,
-      eventualesTotal: eventuales.length,
-      eventualesCompletas,
-      totalEvidencias,
-    };
-  }, [allViewModels]);
-
   const promoterOptions = useMemo(() => {
+    const regionScoped = filterAttendanceViewModels(allViewModels, {
+      regionFilter,
+      allowedRegionCodes: effectiveAllowedRegionCodes,
+    });
     const map = new Map<string, string>();
-    for (const vm of allViewModels) {
+    for (const vm of regionScoped) {
       if (vm.promotoraId && !map.has(vm.promotoraId)) {
         map.set(vm.promotoraId, vm.promotoraNombre);
       }
@@ -506,9 +614,10 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
     return Array.from(map.entries())
       .map(([id, nombre]) => ({ id, nombre }))
       .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
-  }, [allViewModels]);
+  }, [allViewModels, regionFilter, effectiveAllowedRegionCodes]);
 
-  const filteredViewModels = useMemo(() => {
+  // Universo filtrado completo (antes del recorte visual `cardLimit`) para que KPIs y tabla resumen reflejen los filtros reales
+  const filteredUnboundedViewModels = useMemo(() => {
     return filterAttendanceViewModels(allViewModels, {
       searchQuery,
       profileFilter,
@@ -517,7 +626,6 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
       promoterFilter,
       dateFrom: dateFilterMode === 'historial' ? dateFrom : '',
       dateTo: dateFilterMode === 'historial' ? dateTo : '',
-      cardLimit,
     });
   }, [
     allViewModels,
@@ -529,8 +637,42 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
     dateFrom,
     dateTo,
     searchQuery,
-    cardLimit,
   ]);
+
+  // Métricas KPI superiores sincronizadas con los filtros activos (región, rango de fechas, perfil y promotora)
+  const kpiStats = useMemo(() => {
+    const fijas = filteredUnboundedViewModels.filter((m) => m.perfilAplicado === 'FIJA');
+    const eventuales = filteredUnboundedViewModels.filter((m) => m.perfilAplicado === 'EVENTUAL');
+    const fijasCompletas = fijas.filter((m) => m.compliance.status === 'COMPLETA').length;
+    const eventualesCompletas = eventuales.filter(
+      (m) => m.compliance.status === 'COMPLETA'
+    ).length;
+    const totalEvidencias = filteredUnboundedViewModels.reduce(
+      (acc, m) => acc + m.compliance.uploadedCount,
+      0
+    );
+
+    return {
+      totalJornadas: filteredUnboundedViewModels.length,
+      fijasTotal: fijas.length,
+      fijasCompletas,
+      eventualesTotal: eventuales.length,
+      eventualesCompletas,
+      totalEvidencias,
+    };
+  }, [filteredUnboundedViewModels]);
+
+  const promoterSummaryRows = useMemo(
+    () => summarizeAttendanceByPromotora(filteredUnboundedViewModels),
+    [filteredUnboundedViewModels]
+  );
+
+  const filteredViewModels = useMemo(() => {
+    if (cardLimit > 0) {
+      return filteredUnboundedViewModels.slice(0, cardLimit);
+    }
+    return filteredUnboundedViewModels;
+  }, [filteredUnboundedViewModels, cardLimit]);
 
   const groupedByDay = useMemo(() => {
     const groups: Array<{
@@ -1084,7 +1226,17 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
               {kpiStats.totalJornadas}
             </span>
             <span className="text-xs text-zinc-400 font-medium">
-              {dateFilterMode === 'fecha' ? `día ${selectedDateYmd}` : 'en historial'}
+              {dateFilterMode === 'fecha'
+                ? `día ${selectedDateYmd}`
+                : isYesterdayBackPresetActive
+                  ? `hasta ${yesterdayCaracasYmd}`
+                  : dateFrom && dateTo
+                    ? `${dateFrom} a ${dateTo}`
+                    : dateTo
+                      ? `hasta ${dateTo}`
+                      : dateFrom
+                        ? `desde ${dateFrom}`
+                        : 'en historial'}
             </span>
           </div>
         </div>
@@ -1129,12 +1281,13 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
       {/* 2. BARRA DE FILTROS: FECHA DE JORNADA, PERFIL (FIJA / EVENTUAL) Y BUSCADOR */}
       <div className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-900 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Selector de modo fecha vs historial registrado */}
+          {/* Selector de modo fecha vs ayer hacia atrás vs historial completo */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-xl bg-black border border-zinc-800 p-1">
+            <div className="inline-flex flex-wrap rounded-xl bg-black border border-zinc-800 p-1 gap-1">
               <button
                 type="button"
-                onClick={() => setDateFilterMode('fecha')}
+                data-testid="asistencia-mode-fecha"
+                onClick={handleSelectDateMode}
                 className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
                   dateFilterMode === 'fecha'
                     ? 'bg-red-600 text-white shadow'
@@ -1146,9 +1299,24 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
               </button>
               <button
                 type="button"
-                onClick={() => setDateFilterMode('historial')}
+                data-testid="asistencia-mode-yesterday-back"
+                onClick={handleSelectYesterdayBackMode}
+                title={`Cargar todo el historial registrado desde ayer (${yesterdayCaracasYmd}) hacia atrás sin truncar`}
                 className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
-                  dateFilterMode === 'historial'
+                  isYesterdayBackPresetActive
+                    ? 'bg-red-600 text-white shadow'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>Ayer hacia atrás</span>
+              </button>
+              <button
+                type="button"
+                data-testid="asistencia-mode-historial"
+                onClick={handleSelectAllHistoryMode}
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                  dateFilterMode === 'historial' && !isYesterdayBackPresetActive
                     ? 'bg-red-600 text-white shadow'
                     : 'text-zinc-400 hover:text-white'
                 }`}
@@ -1331,7 +1499,7 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
           )}
         </div>
 
-        {/* Buscador y límite de visualización */}
+        {/* Buscador, tabla resumen por promotora y límite de visualización */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-zinc-900">
           <div className="relative flex-1 min-w-[240px] max-w-md">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1344,7 +1512,27 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
             />
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              data-testid="asistencia-toggle-summary"
+              onClick={() => setShowSummaryTable((prev) => !prev)}
+              className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                showSummaryTable
+                  ? 'bg-red-600/20 border-red-500/70 text-red-200'
+                  : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-200'
+              }`}
+              title="Mostrar u ocultar el resumen consolidado por promotora desde Supabase"
+            >
+              <Users className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              <span>Resumen ({promoterSummaryRows.length})</span>
+              {showSummaryTable ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+
             <div className="flex items-center gap-1.5 text-xs text-zinc-400 font-mono">
               <span>Tarjetas:</span>
               <select
@@ -1353,10 +1541,10 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
                 aria-label="Cantidad de tarjetas de asistencia a mostrar"
                 className="min-h-[36px] px-2.5 py-1 rounded-lg bg-black border border-zinc-800 text-white text-xs font-mono"
               >
-                <option value={15}>15 promotoras</option>
-                <option value={30}>30 promotoras</option>
-                <option value={80}>80 promotoras</option>
-                <option value={500}>Todas ({allViewModels.length})</option>
+                <option value={15}>15 tarjetas</option>
+                <option value={30}>30 tarjetas</option>
+                <option value={80}>80 tarjetas</option>
+                <option value={0}>Todas ({filteredUnboundedViewModels.length})</option>
               </select>
             </div>
 
@@ -1376,6 +1564,126 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
           </div>
         </div>
       </div>
+
+      {/* AVISO VISIBLE SI EXISTEN MÁS JORNADAS FILTRADAS QUE EL LÍMITE DE TARJETAS ACTUAL */}
+      {filteredUnboundedViewModels.length > filteredViewModels.length && (
+        <div
+          data-testid="asistencia-truncation-banner"
+          className="px-4 py-2.5 rounded-2xl bg-amber-950/40 border border-amber-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200"
+        >
+          <span>
+            Mostrando <strong className="font-mono text-white">{filteredViewModels.length}</strong>{' '}
+            de{' '}
+            <strong className="font-mono text-white">
+              {filteredUnboundedViewModels.length}
+            </strong>{' '}
+            jornadas registradas para los filtros activos.
+          </span>
+          <button
+            type="button"
+            data-testid="asistencia-show-all-cards"
+            onClick={() => setCardLimit(0)}
+            className="min-h-[32px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-black text-xs transition cursor-pointer"
+          >
+            Mostrar todas ({filteredUnboundedViewModels.length})
+          </button>
+        </div>
+      )}
+
+      {/* TABLA CONSOLIDADA POR PROMOTORA (DESPLEGABLE O ACTIVA EN MODO AYER HACIA ATRÁS) */}
+      {showSummaryTable && promoterSummaryRows.length > 0 && (
+        <section
+          data-testid="asistencia-summary-table"
+          aria-label="Resumen detallado de asistencia por promotora"
+          className="rounded-2xl bg-zinc-950 border border-zinc-900 overflow-hidden shadow-xl"
+        >
+          <div className="px-4 py-3 border-b border-zinc-900 flex flex-wrap items-center justify-between gap-2 bg-zinc-900/40">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-red-500 shrink-0" />
+              <h4 className="text-xs sm:text-sm font-black uppercase tracking-wide text-white">
+                Resumen Detallado por Promotora ({promoterSummaryRows.length})
+              </h4>
+            </div>
+            <span className="text-[11px] font-mono text-zinc-400">
+              {kpiStats.totalJornadas} jornadas · {kpiStats.totalEvidencias} fotos verificadas · Clic en una fila para filtrar
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-zinc-900 text-[10px] font-black uppercase tracking-wider text-zinc-400 bg-black/50">
+                  <th className="px-3.5 py-2.5">Promotora</th>
+                  <th className="px-3 py-2.5">Perfil</th>
+                  <th className="px-3 py-2.5">Región</th>
+                  <th className="px-3 py-2.5 text-right">Jornadas</th>
+                  <th className="px-3 py-2.5 text-right">Completas</th>
+                  <th className="px-3 py-2.5 text-right">Parciales</th>
+                  <th className="px-3 py-2.5 text-right">Fotos</th>
+                  <th className="px-3 py-2.5">Última fecha</th>
+                  <th className="px-3.5 py-2.5">PDV(s) registrados</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-900/90">
+                {promoterSummaryRows.map((row) => {
+                  const isSelected = promoterFilter === row.promotoraId;
+                  return (
+                    <tr
+                      key={row.promotoraId}
+                      onClick={() =>
+                        setPromoterFilter((prev) =>
+                          prev === row.promotoraId ? 'TODAS' : row.promotoraId
+                        )
+                      }
+                      className={`transition cursor-pointer ${
+                        isSelected
+                          ? 'bg-red-950/40 text-white'
+                          : 'hover:bg-zinc-900/60 text-zinc-200'
+                      }`}
+                    >
+                      <td className="px-3.5 py-2.5 font-bold whitespace-nowrap">
+                        {row.promotoraNombre}
+                      </td>
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-black uppercase border ${
+                            row.perfilAplicado === 'FIJA'
+                              ? 'bg-sky-950/70 text-sky-300 border-sky-800/70'
+                              : 'bg-purple-950/70 text-purple-300 border-purple-800/70'
+                          }`}
+                        >
+                          {row.perfilAplicado}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5 text-zinc-300 whitespace-nowrap">
+                        {row.region}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold text-white">
+                        {row.jornadasEvaluadas}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-400">
+                        {row.completas}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold text-amber-400">
+                        {row.incompletas}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-mono font-bold text-red-400">
+                        {row.totalFotos}
+                      </td>
+                      <td className="px-3 py-2.5 font-mono text-zinc-300 whitespace-nowrap">
+                        {row.ultimaFecha}
+                      </td>
+                      <td className="px-3.5 py-2.5 text-zinc-400 max-w-[280px] truncate" title={row.pdvs.join(' · ')}>
+                        {row.pdvs.length > 0 ? row.pdvs.slice(0, 3).join(' · ') : '—'}
+                        {row.pdvs.length > 3 ? ` (+${row.pdvs.length - 3})` : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* 3. LISTADO AGRUPADO POR DÍA CON RENDERIZADO CONDICIONAL ESTRICTO (FIJA=2 vs EVENTUAL=4) */}
       {groupedByDay.length === 0 ? (
