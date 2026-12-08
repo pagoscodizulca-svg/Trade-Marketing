@@ -6,7 +6,10 @@ import {
   verifyAttendanceImageMagicBytes,
 } from './imageMagicBytesValidator';
 import {
+  DEFAULT_GEMINI_VISION_MODEL,
+  FALLBACK_GEMINI_VISION_MODEL,
   classifyGeminiUpstreamError,
+  isGeminiModelNotFoundError,
   resolveServerGeminiApiKey,
 } from './geminiEnvHelper';
 import { isGemini4Model, type GeminiOcrClientLike } from './priceOcrHandler';
@@ -18,7 +21,7 @@ import {
 import type { ShelfPositionZone, ShelfScanAiDetectionResult } from '../types';
 
 export const MAX_SHELF_SCAN_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB estricto
-const DEFAULT_SHELF_SCAN_MODEL = 'gemini-2.5-flash';
+const DEFAULT_SHELF_SCAN_MODEL = DEFAULT_GEMINI_VISION_MODEL;
 const DEFAULT_SHELF_SCAN_TIMEOUT_MS = 25_000;
 
 export const ANTI_INJECTION_SHELF_SYSTEM_PROMPT = `Eres un auditor experto de Trade Marketing y Visión Computacional en anaqueles de supermercados venezolanos para CODIZULCA C.A.
@@ -337,32 +340,55 @@ export function createShelfScanHandlers(deps?: ShelfScanHandlerDeps) {
           ? deps.geminiClientFactory(apiKey)
           : (new GoogleGenAI({ apiKey }) as unknown as GeminiOcrClientLike);
 
-        const config = buildGeminiShelfScanRequestConfig(model, controller.signal);
         const promptHint = fallbackCategory
           ? `Categoría de referencia reportada por la promotora: "${fallbackCategory}". Ancho estimado de góndola: ${gondolaWidthMeters} m. Analiza esta fotografía del anaquel/stand y devuelve exclusivamente el JSON estructurado.`
           : `Ancho estimado del módulo de góndola: ${gondolaWidthMeters} m. Analiza esta fotografía del anaquel/stand y devuelve exclusivamente el JSON estructurado.`;
 
-        const generatePromise = ai.models.generateContent({
-          model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: verifiedImage.mimeType,
-                    data: buffer.toString('base64'),
+        let activeModel = model;
+        const invokeModel = (targetModel: string) => {
+          const config = buildGeminiShelfScanRequestConfig(targetModel, controller.signal);
+          const p = ai.models.generateContent({
+            model: targetModel,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: verifiedImage.mimeType,
+                      data: buffer.toString('base64'),
+                    },
                   },
-                },
-                { text: promptHint },
-              ],
-            },
-          ],
-          config,
-        });
-        generatePromise.catch(() => undefined);
+                  { text: promptHint },
+                ],
+              },
+            ],
+            config,
+          });
+          p.catch(() => undefined);
+          return Promise.race([p, abortPromise]);
+        };
 
-        const response = await Promise.race([generatePromise, abortPromise]);
+        let response;
+        try {
+          response = await invokeModel(activeModel);
+        } catch (primaryErr) {
+          if (
+            !controller.signal.aborted &&
+            activeModel !== FALLBACK_GEMINI_VISION_MODEL &&
+            isGeminiModelNotFoundError(primaryErr)
+          ) {
+            serverLogger.warn('gondola_shelf_scan_model_fallback', {
+              userId: actor.id,
+              failedModel: activeModel,
+              fallbackModel: FALLBACK_GEMINI_VISION_MODEL,
+            });
+            activeModel = FALLBACK_GEMINI_VISION_MODEL;
+            response = await invokeModel(activeModel);
+          } else {
+            throw primaryErr;
+          }
+        }
         const rawText = String(response?.text ?? '{}').trim();
         let parsedJson: unknown = {};
         try {
@@ -378,7 +404,7 @@ export function createShelfScanHandlers(deps?: ShelfScanHandlerDeps) {
 
         serverLogger.info('gondola_shelf_scan_completed', {
           userId: actor.id,
-          model,
+          model: activeModel,
           mimeType: verifiedImage.mimeType,
           sizeBytes: verifiedImage.sizeBytes,
           ourFacings: sanitized.our_facings,
@@ -392,7 +418,7 @@ export function createShelfScanHandlers(deps?: ShelfScanHandlerDeps) {
         res.setHeader('Cache-Control', 'no-store');
         res.status(200).json({
           ok: true,
-          model,
+          model: activeModel,
           requiresHumanConfirmation: true,
           result: sanitized,
         });

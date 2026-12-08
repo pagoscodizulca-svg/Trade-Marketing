@@ -1,5 +1,8 @@
 import { GoogleGenAI, Type } from '@google/genai';
-import { resolveServerGeminiApiKey } from './geminiEnvHelper';
+import {
+  DEFAULT_GEMINI_VISION_MODEL,
+  resolveServerGeminiApiKey,
+} from './geminiEnvHelper';
 import type { RawExtractedDegustacionRow } from '../utils/degustacionesTabularParser';
 import {
   MAX_UPLOAD_FILE_BYTES,
@@ -178,7 +181,7 @@ async function extractWithGemini(
   const ai = options?.geminiClientFactory
     ? options.geminiClientFactory(apiKey)
     : new GoogleGenAI({ apiKey });
-  const model = (process.env.GEMINI_PDF_MODEL || 'gemini-2.5-flash').trim();
+  const model = (process.env.GEMINI_PDF_MODEL || DEFAULT_GEMINI_VISION_MODEL).trim();
   const timeoutMs = resolveAiExtractorTimeoutMs(options?.timeoutMs);
 
   const controller = new AbortController();

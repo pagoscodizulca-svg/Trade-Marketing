@@ -6,7 +6,10 @@ import {
   verifyAttendanceImageMagicBytes,
 } from './imageMagicBytesValidator';
 import {
+  DEFAULT_GEMINI_VISION_MODEL,
+  FALLBACK_GEMINI_VISION_MODEL,
   classifyGeminiUpstreamError,
+  isGeminiModelNotFoundError,
   resolveServerGeminiApiKey,
 } from './geminiEnvHelper';
 import { serverLogger } from './logger';
@@ -14,7 +17,7 @@ import { isCodizulcaOwnBrand } from '../utils/priceOcrAutoFill';
 import type { PriceOcrDetectedTag } from '../types';
 
 export const MAX_PRICE_TAG_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB estricto
-const DEFAULT_OCR_MODEL = 'gemini-2.5-flash';
+const DEFAULT_OCR_MODEL = DEFAULT_GEMINI_VISION_MODEL;
 const DEFAULT_OCR_TIMEOUT_MS = 20_000;
 
 export const ANTI_INJECTION_OCR_SYSTEM_PROMPT = `Eres un motor OCR especializado en lectura de habladores / flejes de precio en anaqueles de supermercados venezolanos para CODIZULCA C.A.
@@ -390,31 +393,53 @@ export function createPriceOcrHandlers(deps?: PriceOcrHandlerDeps) {
           ? deps.geminiClientFactory(apiKey)
           : (new GoogleGenAI({ apiKey }) as unknown as GeminiOcrClientLike);
 
-        const config = buildGeminiOcrRequestConfig(model, controller.signal);
-
-        const generatePromise = ai.models.generateContent({
-          model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: verifiedImage.mimeType,
-                    data: buffer.toString('base64'),
+        let activeModel = model;
+        const invokeModel = (targetModel: string) => {
+          const config = buildGeminiOcrRequestConfig(targetModel, controller.signal);
+          const p = ai.models.generateContent({
+            model: targetModel,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: verifiedImage.mimeType,
+                      data: buffer.toString('base64'),
+                    },
                   },
-                },
-                {
-                  text: 'Analiza esta fotografía de hablador/fleje de precio en anaquel y devuelve exclusivamente el JSON estructurado requerido.',
-                },
-              ],
-            },
-          ],
-          config,
-        });
-        generatePromise.catch(() => undefined);
+                  {
+                    text: 'Analiza esta fotografía de hablador/fleje de precio en anaquel y devuelve exclusivamente el JSON estructurado requerido.',
+                  },
+                ],
+              },
+            ],
+            config,
+          });
+          p.catch(() => undefined);
+          return Promise.race([p, abortPromise]);
+        };
 
-        const response = await Promise.race([generatePromise, abortPromise]);
+        let response;
+        try {
+          response = await invokeModel(activeModel);
+        } catch (primaryErr) {
+          if (
+            !controller.signal.aborted &&
+            activeModel !== FALLBACK_GEMINI_VISION_MODEL &&
+            isGeminiModelNotFoundError(primaryErr)
+          ) {
+            serverLogger.warn('price_tag_ocr_model_fallback', {
+              userId: actor.id,
+              failedModel: activeModel,
+              fallbackModel: FALLBACK_GEMINI_VISION_MODEL,
+            });
+            activeModel = FALLBACK_GEMINI_VISION_MODEL;
+            response = await invokeModel(activeModel);
+          } else {
+            throw primaryErr;
+          }
+        }
         const rawText = String(response?.text ?? '{}').trim();
         let parsedJson: unknown = {};
         try {
@@ -426,7 +451,7 @@ export function createPriceOcrHandlers(deps?: PriceOcrHandlerDeps) {
         const sanitized = sanitizePriceOcrOutput(parsedJson);
         serverLogger.info('price_tag_ocr_completed', {
           userId: actor.id,
-          model,
+          model: activeModel,
           mimeType: verifiedImage.mimeType,
           sizeBytes: verifiedImage.sizeBytes,
           confianza: sanitized.confianza,
@@ -437,7 +462,7 @@ export function createPriceOcrHandlers(deps?: PriceOcrHandlerDeps) {
         res.setHeader('Cache-Control', 'no-store');
         res.status(200).json({
           ok: true,
-          model,
+          model: activeModel,
           requiresHumanConfirmation: true,
           result: sanitized,
         });

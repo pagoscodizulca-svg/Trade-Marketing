@@ -1,3 +1,6 @@
+export const DEFAULT_GEMINI_VISION_MODEL = 'gemini-3.5-flash';
+export const FALLBACK_GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
+
 export interface ClassifiedGeminiError {
   statusCode: number;
   code:
@@ -6,6 +9,22 @@ export interface ClassifiedGeminiError {
     | 'AI_KEY_INVALID'
     | 'AI_UPSTREAM_FAILED';
   message: string;
+}
+
+/**
+ * Detecta si Google AI Studio respondió 404 / NOT_FOUND porque el modelo configurado
+ * fue retirado para claves nuevas (ej. `gemini-2.5-flash`), permitiendo fallback automático.
+ */
+export function isGeminiModelNotFoundError(err: unknown): boolean {
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  const statusHint = Number(
+    (err as { status?: unknown; code?: unknown })?.status ?? (err as { code?: unknown })?.code
+  );
+  return (
+    statusHint === 404 ||
+    /"code"\s*:\s*404\b/i.test(rawMessage) ||
+    /NOT_FOUND|no longer available to new users|is not found for API version/i.test(rawMessage)
+  );
 }
 
 /**

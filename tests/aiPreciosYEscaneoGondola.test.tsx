@@ -21,7 +21,10 @@ import {
   sanitizeShelfScanOutput,
 } from '../src/server/shelfScanHandler';
 import {
+  DEFAULT_GEMINI_VISION_MODEL,
+  FALLBACK_GEMINI_VISION_MODEL,
   classifyGeminiUpstreamError,
+  isGeminiModelNotFoundError,
   resolveServerGeminiApiKey,
 } from '../src/server/geminiEnvHelper';
 import { PortalPreciosTab } from '../src/components/portal/PortalPreciosTab';
@@ -404,4 +407,62 @@ test('Helper Gemini resuelve alias/comillas en env y clasifica errores 402/401/4
   );
   assert.equal(rateLimited.statusCode, 429);
   assert.equal(rateLimited.code, 'AI_QUOTA_EXCEEDED');
+
+  assert.equal(DEFAULT_GEMINI_VISION_MODEL, 'gemini-3.5-flash');
+  assert.equal(FALLBACK_GEMINI_VISION_MODEL, 'gemini-3.5-flash-lite');
+  assert.equal(
+    isGeminiModelNotFoundError(
+      new Error('{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users."}}')
+    ),
+    true
+  );
+});
+
+test('Fallback automático 404 cambia de modelo retirado a gemini-3.5-flash-lite en escaneo de góndola', async () => {
+  const attemptedModels: string[] = [];
+  const handlers = createShelfScanHandlers({
+    envProvider: () => ({
+      GEMINI_API_KEY: 'unit-test-placeholder-key',
+      GEMINI_SHELF_MODEL: 'gemini-2.5-flash',
+    }),
+    geminiClientFactory: () => ({
+      models: {
+        async generateContent(args) {
+          attemptedModels.push(args.model);
+          if (args.model === 'gemini-2.5-flash') {
+            throw new Error(
+              '{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users."}}'
+            );
+          }
+          return {
+            text: JSON.stringify({
+              category_detected: 'Embutidos Cocidos & Refrigerados',
+              our_facings: 10,
+              competitor_facings: 10,
+              shelf_levels_visible: 3,
+              shelf_position: 'OJOS',
+              out_of_stock_detected: false,
+              pop_detected: true,
+              detected_own_brands: ['Asturias'],
+              detected_competitor_brands: ['Plumrose'],
+              shelf_layout_suggestion: 'Buena visibilidad a nivel de ojos.',
+              action_items: ['Mantener frenteo completo.'],
+              confianza: 'alta',
+              notas_escaneo: null,
+            }),
+          };
+        },
+      },
+    }),
+  });
+
+  const { res, state } = createMockRes();
+  await handlers.handleScanGondolaShelf(
+    { authUser: buildPromotoraActor(), body: VALID_PNG_BUFFER, query: {} } as unknown as Request,
+    res
+  );
+  assert.equal(state.statusCode, 200);
+  assert.deepEqual(attemptedModels, ['gemini-2.5-flash', 'gemini-3.5-flash-lite']);
+  assert.equal((state.body as any).model, 'gemini-3.5-flash-lite');
+  assert.equal((state.body as any).result.share_of_shelf_percent, 50);
 });
