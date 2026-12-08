@@ -5,6 +5,10 @@ import {
   AttendanceFileSecurityError,
   verifyAttendanceImageMagicBytes,
 } from './imageMagicBytesValidator';
+import {
+  classifyGeminiUpstreamError,
+  resolveServerGeminiApiKey,
+} from './geminiEnvHelper';
 import { isGemini4Model, type GeminiOcrClientLike } from './priceOcrHandler';
 import { serverLogger } from './logger';
 import {
@@ -301,7 +305,7 @@ export function createShelfScanHandlers(deps?: ShelfScanHandlerDeps) {
           : undefined;
 
       const env = getEnv();
-      const apiKey = String(env.GEMINI_API_KEY ?? '').trim();
+      const apiKey = resolveServerGeminiApiKey(env);
       if (!apiKey) {
         res.status(503).json({
           error:
@@ -409,15 +413,19 @@ export function createShelfScanHandlers(deps?: ShelfScanHandlerDeps) {
           });
           return;
         }
+        const classified = classifyGeminiUpstreamError(
+          err,
+          'No se pudo analizar la góndola con IA en este momento. Puedes ingresar las caras manualmente.'
+        );
         serverLogger.error('gondola_shelf_scan_failed', {
           userId: actor.id,
           model,
+          code: classified.code,
           detail: err instanceof Error ? err.message.slice(0, 180) : 'unknown',
         });
-        res.status(502).json({
-          error:
-            'No se pudo analizar la góndola con IA en este momento. Puedes ingresar las caras manualmente.',
-          code: 'AI_SHELF_SCAN_FAILED',
+        res.status(classified.statusCode).json({
+          error: classified.message,
+          code: classified.code === 'AI_UPSTREAM_FAILED' ? 'AI_SHELF_SCAN_FAILED' : classified.code,
         });
       } finally {
         clearTimeout(timer);

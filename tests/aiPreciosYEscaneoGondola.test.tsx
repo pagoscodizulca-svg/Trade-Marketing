@@ -20,6 +20,10 @@ import {
   createShelfScanHandlers,
   sanitizeShelfScanOutput,
 } from '../src/server/shelfScanHandler';
+import {
+  classifyGeminiUpstreamError,
+  resolveServerGeminiApiKey,
+} from '../src/server/geminiEnvHelper';
 import { PortalPreciosTab } from '../src/components/portal/PortalPreciosTab';
 import { PortalMerchandisingTab } from '../src/components/portal/PortalMerchandisingTab';
 import type { AuthenticatedServerUser } from '../src/server/supabaseAdminAuth';
@@ -372,4 +376,32 @@ test('UI SSR: PortalPreciosTab y PortalMerchandisingTab renderizan auto-lectura 
   assert.match(merchHtml, /shelf-pos-OJOS/);
   assert.match(merchHtml, /shelf-marketing-coach-box/);
   assert.match(merchHtml, /Foto Góndola IA/);
+});
+
+test('Helper Gemini resuelve alias/comillas en env y clasifica errores 402/401/429 sin filtrar secretos', () => {
+  assert.equal(resolveServerGeminiApiKey({ GEMINI_API_KEY: '  "fake-key-123"  ' }), 'fake-key-123');
+  assert.equal(resolveServerGeminiApiKey({ GOOGLE_GENAI_API_KEY: "'fake-alt-456'" }), 'fake-alt-456');
+  assert.equal(resolveServerGeminiApiKey({ GOOGLE_API_KEY: 'fake-google-789' }), 'fake-google-789');
+  assert.equal(resolveServerGeminiApiKey({}), '');
+
+  const depleted = classifyGeminiUpstreamError(
+    new Error('{"error":{"code":402,"message":"Your prepayment credits are depleted.","status":"RESOURCE_EXHAUSTED"}}'),
+    'fallback'
+  );
+  assert.equal(depleted.statusCode, 402);
+  assert.equal(depleted.code, 'AI_CREDITS_DEPLETED');
+
+  const invalid = classifyGeminiUpstreamError(
+    new Error('{"error":{"code":403,"message":"API_KEY_INVALID"}}'),
+    'fallback'
+  );
+  assert.equal(invalid.statusCode, 503);
+  assert.equal(invalid.code, 'AI_KEY_INVALID');
+
+  const rateLimited = classifyGeminiUpstreamError(
+    new Error('{"error":{"code":429,"message":"RESOURCE_EXHAUSTED quota"}}'),
+    'fallback'
+  );
+  assert.equal(rateLimited.statusCode, 429);
+  assert.equal(rateLimited.code, 'AI_QUOTA_EXCEEDED');
 });

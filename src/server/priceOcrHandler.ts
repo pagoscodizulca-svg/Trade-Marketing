@@ -5,6 +5,10 @@ import {
   AttendanceFileSecurityError,
   verifyAttendanceImageMagicBytes,
 } from './imageMagicBytesValidator';
+import {
+  classifyGeminiUpstreamError,
+  resolveServerGeminiApiKey,
+} from './geminiEnvHelper';
 import { serverLogger } from './logger';
 import { isCodizulcaOwnBrand } from '../utils/priceOcrAutoFill';
 import type { PriceOcrDetectedTag } from '../types';
@@ -356,7 +360,7 @@ export function createPriceOcrHandlers(deps?: PriceOcrHandlerDeps) {
       }
 
       const env = getEnv();
-      const apiKey = String(env.GEMINI_API_KEY ?? '').trim();
+      const apiKey = resolveServerGeminiApiKey(env);
       if (!apiKey) {
         res.status(503).json({
           error:
@@ -450,15 +454,19 @@ export function createPriceOcrHandlers(deps?: PriceOcrHandlerDeps) {
           });
           return;
         }
+        const classified = classifyGeminiUpstreamError(
+          err,
+          'No se pudo interpretar el hablador de precio con IA en este momento. Ingresa los datos manualmente.'
+        );
         serverLogger.error('price_tag_ocr_failed', {
           userId: actor.id,
           model,
+          code: classified.code,
           detail: err instanceof Error ? err.message.slice(0, 180) : 'unknown',
         });
-        res.status(502).json({
-          error:
-            'No se pudo interpretar el hablador de precio con IA en este momento. Ingresa los datos manualmente.',
-          code: 'AI_OCR_FAILED',
+        res.status(classified.statusCode).json({
+          error: classified.message,
+          code: classified.code === 'AI_UPSTREAM_FAILED' ? 'AI_OCR_FAILED' : classified.code,
         });
       } finally {
         clearTimeout(timer);

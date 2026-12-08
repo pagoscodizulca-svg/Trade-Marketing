@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { resolveServerGeminiApiKey } from './geminiEnvHelper';
 import type { RawExtractedDegustacionRow } from '../utils/degustacionesTabularParser';
 import {
   MAX_UPLOAD_FILE_BYTES,
@@ -450,7 +451,7 @@ export async function extractDegustacionesFromPdfBuffer(
 ): Promise<PdfExtractionResult> {
   assertValidPdfBuffer(pdfBuffer);
 
-  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const geminiKey = resolveServerGeminiApiKey(process.env);
   const openAiKey = (process.env.OPENAI_API_KEY || '').trim();
 
   if (!geminiKey && !openAiKey) {

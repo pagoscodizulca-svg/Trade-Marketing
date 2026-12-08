@@ -68,7 +68,7 @@ export async function scanGondolaShelfWithAi(
         body: file,
         signal: controller.signal,
       });
-      if (resp.status !== 502 && resp.status !== 503 && resp.status !== 504 && resp.status !== 408) {
+      if (resp.status !== 502 && resp.status !== 504 && resp.status !== 408) {
         break;
       }
     } catch (err) {
