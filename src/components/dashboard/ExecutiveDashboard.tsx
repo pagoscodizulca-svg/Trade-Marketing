@@ -42,6 +42,11 @@ import {
   evaluateTastingFeasibility,
   FeasibilityReturnBasis,
 } from '../../utils/tastingFeasibility';
+import {
+  aggregateExecutiveShelfVisibility,
+  formatCompetitiveStatusLabel,
+  formatShelfPositionLabel,
+} from '../../utils/shelfSpaceEstimator';
 import { RequisitionStatus } from '../../types';
 import { RegionGateSelector } from '../region/RegionGateSelector';
 import { RegionalComparisonTab } from './RegionalComparisonTab';
@@ -1355,6 +1360,24 @@ export const ExecutiveDashboard: React.FC<{
   ]);
 
   // 5. KPIs Operativos, Impulso y Gobernanza Generales
+  const shelfVisibilityData = useMemo(() => {
+    const allRecords = module1Bundle?.merchandisingRecords || [];
+    const monthRecords = allRecords.filter(
+      (r) => parseAnyRecordDate(r.date)?.yearMonth === selectedEvalMonth
+    );
+    const monthSummary = aggregateExecutiveShelfVisibility(monthRecords);
+    if (monthSummary.totalScans > 0) {
+      return {
+        summary: monthSummary,
+        scopeLabel: formatYearMonthShortEs(selectedEvalMonth),
+      };
+    }
+    return {
+      summary: aggregateExecutiveShelfVisibility(allRecords),
+      scopeLabel: 'Acumulado Reciente',
+    };
+  }, [module1Bundle?.merchandisingRecords, selectedEvalMonth]);
+
   const totalVisits = module1Bundle?.tastingItems?.length
     ? module1Bundle.tastingItems.filter((t) => parseAnyRecordDate(t.date)?.yearMonth === selectedEvalMonth).length || visits.length
     : visits.length;
@@ -3851,6 +3874,146 @@ export const ExecutiveDashboard: React.FC<{
             </span>
           </div>
         </div>
+      </div>
+
+      {/* ===================================================================== */}
+      {/* SECCIÓN D: VISIBILIDAD EN ANAQUEL & POSICIONAMIENTO COMPETITIVO (IA)  */}
+      {/* ===================================================================== */}
+      <div
+        data-testid="executive-shelf-visibility-section"
+        className="space-y-3 pt-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Package className="w-4 h-4 text-red-500" />
+            <h3 className="text-xs font-black text-white uppercase tracking-wider">
+              Visibilidad en Anaquel, Metros Cuadrados & Posicionamiento Competitivo (
+              {shelfVisibilityData.scopeLabel})
+            </h3>
+          </div>
+          <span className="text-[10px] font-mono text-zinc-400">
+            {shelfVisibilityData.summary.totalScans} escaneos ({shelfVisibilityData.summary.aiAssistedScans}{' '}
+            asistidos por IA) · {shelfVisibilityData.summary.uniquePdvCount} PDVs auditados
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="p-4 rounded-xl bg-zinc-900/80 border border-zinc-800 shadow-sm">
+            <span className="text-xs text-zinc-400 font-semibold block">Share of Shelf Promedio</span>
+            <div className="text-2xl font-black text-emerald-400 font-mono mt-1">
+              {shelfVisibilityData.summary.avgShareOfShelfPct}%
+            </div>
+            <span className="text-[10px] text-zinc-400 mt-1 block">
+              Promedio {shelfVisibilityData.summary.avgOurFacings} caras propias por góndola
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl bg-zinc-900/80 border border-zinc-800 shadow-sm">
+            <span className="text-xs text-zinc-400 font-semibold block">Espacio en Anaquel (m²)</span>
+            <div className="text-2xl font-black text-white font-mono mt-1">
+              {shelfVisibilityData.summary.avgOurSqMeters.toFixed(2)} m²
+            </div>
+            <span className="text-[10px] text-amber-400 mt-1 block font-mono">
+              vs {shelfVisibilityData.summary.avgCompetitorSqMeters.toFixed(2)} m² competencia
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl bg-zinc-900/80 border border-zinc-800 shadow-sm">
+            <span className="text-xs text-zinc-400 font-semibold block">Score de Posicionamiento</span>
+            <div className="text-2xl font-black text-white font-mono mt-1">
+              {shelfVisibilityData.summary.avgPositioningScore}/100
+            </div>
+            <span className="text-[10px] text-zinc-400 mt-1 block">
+              {shelfVisibilityData.summary.eyeLevelPct}% exhibidos a nivel de ojos
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl bg-zinc-900/80 border border-zinc-800 shadow-sm">
+            <span className="text-xs text-zinc-400 font-semibold block">PDVs en Alerta de Anaquel</span>
+            <div
+              className={`text-2xl font-black font-mono mt-1 ${
+                shelfVisibilityData.summary.alertCount > 0 ? 'text-red-400' : 'text-emerald-400'
+              }`}
+            >
+              {shelfVisibilityData.summary.alertCount}
+            </div>
+            <span className="text-[10px] text-zinc-400 mt-1 block">
+              {shelfVisibilityData.summary.stockoutCount} con quiebre de stock detectado
+            </span>
+          </div>
+        </div>
+
+        {shelfVisibilityData.summary.priorityStores.length > 0 && (
+          <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-zinc-800 flex items-center justify-between text-[11px]">
+              <span className="font-bold uppercase tracking-wider text-zinc-300">
+                Prioridades de Exhibición & Acciones Recomendadas por PDV
+              </span>
+              <span className="text-zinc-500 font-mono">Top {shelfVisibilityData.summary.priorityStores.length}</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-zinc-950/70 border-b border-zinc-800 text-[10px] text-zinc-400 uppercase">
+                    <th className="py-2.5 px-3">PDV / Sede</th>
+                    <th className="py-2.5 px-3 text-center">Espacio (m²)</th>
+                    <th className="py-2.5 px-3 text-center">SoS / Caras</th>
+                    <th className="py-2.5 px-3">Posición & Estado</th>
+                    <th className="py-2.5 px-3">Acción de Marketing Recomendada</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-800/70">
+                  {shelfVisibilityData.summary.priorityStores.map((row) => (
+                    <tr key={row.id} className="hover:bg-zinc-800/30">
+                      <td className="py-2.5 px-3">
+                        <div className="font-bold text-white">{row.storeName}</div>
+                        <div className="text-[10px] text-zinc-400 font-mono">
+                          {row.region} · {row.date}
+                          {row.aiAssisted ? ' · IA' : ''}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono whitespace-nowrap">
+                        <span className="text-emerald-400 font-bold">
+                          {row.estimatedOurSqMeters.toFixed(2)} m²
+                        </span>
+                        <span className="text-zinc-500 block text-[10px]">
+                          vs {row.estimatedCompetitorSqMeters.toFixed(2)} m²
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono whitespace-nowrap">
+                        <span className="text-white font-bold">{row.shareOfShelfPercent}%</span>
+                        <span className="text-zinc-400 block text-[10px]">
+                          {row.ourFacings} vs {row.competitorFacings} caras
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase ${
+                            row.competitiveStatus === 'LIDER'
+                              ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/30'
+                              : row.competitiveStatus === 'COMPETITIVO'
+                                ? 'bg-sky-950/70 text-sky-300 border border-sky-500/30'
+                                : row.competitiveStatus === 'EN_DESVENTAJA'
+                                  ? 'bg-amber-950/70 text-amber-300 border border-amber-500/30'
+                                  : 'bg-rose-950/70 text-rose-300 border border-rose-500/30'
+                          }`}
+                        >
+                          {formatCompetitiveStatusLabel(row.competitiveStatus)}
+                        </span>
+                        <span className="block text-[10px] text-zinc-400 mt-0.5">
+                          {formatShelfPositionLabel(row.shelfPosition)}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-[11px] text-zinc-200 max-w-md">
+                        {row.recommendation}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* MODAL PARA RADICAR NUEVA SOLICITUD SEMANAL A CONTRALORÍA */}

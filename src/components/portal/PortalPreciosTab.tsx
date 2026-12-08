@@ -32,6 +32,11 @@ import {
   getCaracasIsoDate,
   type PriceCurrency,
 } from '../../utils/bimonetaryPriceMath';
+import {
+  buildPriceOcrAutoFillPlan,
+  matchCatalogProductFromOcr,
+  mergeCompetitorOcrUpdates,
+} from '../../utils/priceOcrAutoFill';
 import { PortalProductSelector, PortalStoreSelector } from './PortalCatalogSelectors';
 import {
   enqueuePortalPriceAction,
@@ -87,7 +92,8 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  // Estado para Lectura Asistida con IA (Confirmación Humana Obligatoria)
+  // Estado para Lectura Asistida con IA (Auto-escaneo al tomar foto + Confirmación Humana Obligatoria)
+  const [autoScanOnPhoto, setAutoScanOnPhoto] = useState<boolean>(true);
   const [isScanningAi, setIsScanningAi] = useState<boolean>(false);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [pendingOcrResult, setPendingOcrResult] = useState<PriceOcrDetectionResult | null>(null);
@@ -164,6 +170,23 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
     setCompetitors((prev) => [...prev, { name: nextBrand, priceInput: '', currency: 'USD' }]);
   };
 
+  const runAiScanForFile = async (targetFile: File) => {
+    setOcrError(null);
+    setIsScanningAi(true);
+    try {
+      const resp = await scanShelfPriceTagWithAi(targetFile);
+      setPendingOcrResult(resp.result);
+    } catch (err) {
+      setOcrError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo leer el hablador con IA. Ingresa los datos manualmente.'
+      );
+    } finally {
+      setIsScanningAi(false);
+    }
+  };
+
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -178,6 +201,9 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
       }
       setPhotoFile(file);
       setPhotoPreviewUrl(URL.createObjectURL(file));
+      if (autoScanOnPhoto) {
+        void runAiScanForFile(file);
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Foto inválida.');
     }
@@ -185,20 +211,41 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
 
   const handleScanWithAi = async () => {
     if (!photoFile || isScanningAi) return;
-    setOcrError(null);
-    setIsScanningAi(true);
-    try {
-      const resp = await scanShelfPriceTagWithAi(photoFile);
-      setPendingOcrResult(resp.result);
-    } catch (err) {
-      setOcrError(
-        err instanceof Error
-          ? err.message
-          : 'No se pudo leer el hablador con IA. Ingresa los datos manualmente.'
-      );
-    } finally {
-      setIsScanningAi(false);
+    await runAiScanForFile(photoFile);
+  };
+
+  const ocrAutoFillPlan = useMemo(() => {
+    if (!pendingOcrResult) return null;
+    return buildPriceOcrAutoFillPlan({
+      ocrResult: pendingOcrResult,
+      products,
+      knownCompetitorBrands: PORTAL_COMPETITOR_BRANDS,
+      fallbackOwnCurrency: ownCurrency,
+    });
+  }, [pendingOcrResult, products, ownCurrency]);
+
+  const handleApplyOcrSmartAutoFill = () => {
+    if (!pendingOcrResult || !ocrAutoFillPlan || ocrAutoFillPlan.appliedCount === 0) return;
+
+    if (ocrAutoFillPlan.ownUpdate) {
+      setOwnPriceInput(ocrAutoFillPlan.ownUpdate.priceInput);
+      if (ocrAutoFillPlan.ownUpdate.currency) {
+        setOwnCurrency(ocrAutoFillPlan.ownUpdate.currency);
+      }
+      if (ocrAutoFillPlan.ownUpdate.matchedProductName) {
+        setSelectedProduct(ocrAutoFillPlan.ownUpdate.matchedProductName);
+      }
     }
+
+    if (ocrAutoFillPlan.competitorUpdates.length > 0) {
+      setCompetitors((prev) =>
+        mergeCompetitorOcrUpdates(prev, ocrAutoFillPlan.competitorUpdates)
+      );
+    }
+
+    setOcrAppliedMeta({ assisted: true, confidence: pendingOcrResult.confianza });
+    setPendingOcrResult(null);
+    onNotify(`${ocrAutoFillPlan.summaryText} Revisa los montos y pulsa Guardar.`);
   };
 
   const handleApplyOcrToOwn = () => {
@@ -209,10 +256,13 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
     if (pendingOcrResult.moneda_detectada) {
       setOwnCurrency(pendingOcrResult.moneda_detectada);
     }
-    if (pendingOcrResult.producto_detectado) {
+    const matched = matchCatalogProductFromOcr(pendingOcrResult, products);
+    if (matched) {
+      setSelectedProduct(matched.nombre);
+    } else if (pendingOcrResult.producto_detectado) {
       const targetUpper = pendingOcrResult.producto_detectado.toUpperCase();
-      const matched = products.find((p) => p.nombre.toUpperCase().includes(targetUpper));
-      if (matched) setSelectedProduct(matched.nombre);
+      const fallbackMatch = products.find((p) => p.nombre.toUpperCase().includes(targetUpper));
+      if (fallbackMatch) setSelectedProduct(fallbackMatch.nombre);
     }
     setOcrAppliedMeta({ assisted: true, confidence: pendingOcrResult.confianza });
     setPendingOcrResult(null);
@@ -421,13 +471,289 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
         </div>
       ) : (
         <>
-          {/* BLOQUE 1: PRODUCTO PROPIO + MONEDA INDEPENDIENTE USD / BS */}
+          {/* BLOQUE 1: CAPTURA RÁPIDA CON FOTO IA (AUTO-ESCANEO SIN TRANSCRIBIR) */}
+          <div className="bg-[#0d0d0d] border border-red-500/35 rounded-2xl p-4 space-y-3 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-red-400" />
+                <span className="text-[10px] font-black uppercase tracking-wider text-white">
+                  1. Escaneo Rápido con Foto IA (Sin Transcribir)
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-[10px] text-neutral-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="toggle-auto-ocr-price"
+                    checked={autoScanOnPhoto}
+                    onChange={(e) => setAutoScanOnPhoto(e.target.checked)}
+                    className="accent-red-600"
+                  />
+                  <span>Auto-leer al tomar foto</span>
+                </label>
+                {ocrAppliedMeta.assisted && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-[9px] font-mono font-bold text-emerald-300 inline-flex items-center gap-1">
+                    <Sparkles className="w-2.5 h-2.5" />
+                    Asistido IA
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {photoPreviewUrl ? (
+              <div className="space-y-2.5">
+                <div className="relative aspect-video rounded-xl overflow-hidden border border-neutral-700 bg-black">
+                  <img
+                    src={photoPreviewUrl}
+                    alt="Fleje de precio"
+                    className="w-full h-full object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhotoFile(null);
+                      setPhotoPreviewUrl(null);
+                      setPendingOcrResult(null);
+                      setOcrError(null);
+                    }}
+                    className="absolute top-2 right-2 p-1.5 rounded-full bg-black/80 text-white hover:text-red-400 cursor-pointer"
+                    aria-label="Eliminar foto del hablador"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="btn-ocr-hablador"
+                  disabled={isScanningAi}
+                  onClick={() => void handleScanWithAi()}
+                  className="w-full py-2.5 px-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-red-500/45 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  {isScanningAi ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin text-red-400" />
+                      <span>Analizando foto con IA y extrayendo precios...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4 text-red-400" />
+                      <span>Volver a leer etiqueta con IA</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="border-2 border-dashed border-red-500/35 rounded-xl p-4 space-y-3 text-center bg-red-950/15">
+                <div className="flex flex-col items-center gap-1">
+                  <Camera className="w-6 h-6 text-red-500" />
+                  <span className="text-xs font-bold text-white">
+                    Capturar Foto del Hablador / Fleje o Producto Competidor
+                  </span>
+                  <span className="text-[10px] text-neutral-400">
+                    Toma 1 foto y la IA detecta marca, producto y precio (propio o competencia) sin transcribir
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="py-2.5 px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-red-900/25">
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Tomar Foto</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handlePhotoChange}
+                      className="hidden"
+                    />
+                  </label>
+                  <label className="py-2.5 px-3 rounded-xl bg-[#0d0d0d] hover:bg-neutral-800 border border-neutral-700 text-white font-bold text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer">
+                    <ImageIcon className="w-3.5 h-3.5 text-neutral-300" />
+                    <span>Galería</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePhotoChange}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {ocrError && (
+              <div
+                role="alert"
+                data-testid="ocr-error-banner"
+                className="rounded-xl bg-amber-950/60 border border-amber-500/50 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                <span>{ocrError}</span>
+              </div>
+            )}
+
+            {/* TARJETA DE CONFIRMACIÓN HUMANA OBLIGATORIA (JAMÁS GUARDA AUTOMÁTICAMENTE) */}
+            {pendingOcrResult && (
+              <div
+                data-testid="ocr-confirmation-card"
+                className="rounded-xl bg-[#121215] border border-red-500/55 p-3.5 space-y-3 shadow-lg"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-white inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-red-400" />
+                    Revisa y confirma la lectura IA
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase border ${
+                      pendingOcrResult.confianza === 'alta'
+                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                        : pendingOcrResult.confianza === 'media'
+                          ? 'bg-amber-950/70 text-amber-300 border-amber-500/40'
+                          : 'bg-rose-950/70 text-rose-300 border-rose-500/40'
+                    }`}
+                  >
+                    Confianza: {pendingOcrResult.confianza}
+                  </span>
+                </div>
+
+                {Array.isArray(pendingOcrResult.etiquetas_detectadas) &&
+                pendingOcrResult.etiquetas_detectadas.length > 1 ? (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-bold text-neutral-400 uppercase block">
+                      {pendingOcrResult.etiquetas_detectadas.length} precios detectados en la foto:
+                    </span>
+                    <div className="space-y-1.5">
+                      {pendingOcrResult.etiquetas_detectadas.map((tag, i) => (
+                        <div
+                          key={i}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-black/60 border border-neutral-800 text-[11px]"
+                        >
+                          <div className="min-w-0">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase mr-1.5 ${
+                                tag.es_marca_propia
+                                  ? 'bg-red-600/25 text-red-300 border border-red-500/40'
+                                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                              }`}
+                            >
+                              {tag.es_marca_propia ? 'Propio' : 'Competencia'}
+                            </span>
+                            <strong className="text-white">
+                              {tag.marca_detectada || tag.producto_detectado || 'Producto'}
+                            </strong>
+                            {tag.producto_detectado && tag.marca_detectada && (
+                              <span className="text-neutral-400 ml-1">
+                                · {tag.producto_detectado}
+                              </span>
+                            )}
+                          </div>
+                          <strong className="text-emerald-400 font-mono shrink-0">
+                            {tag.monto_detectado !== null
+                              ? `${tag.moneda_detectada === 'VES' ? 'Bs.' : '$'} ${tag.monto_detectado.toFixed(2)}`
+                              : '—'}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 text-[11px] bg-black/60 rounded-lg p-2.5 border border-neutral-800">
+                    <div>
+                      <span className="text-neutral-500 block text-[9px] uppercase">Marca</span>
+                      <strong className="text-white">
+                        {pendingOcrResult.marca_detectada || 'No detectada'}
+                      </strong>
+                      <span
+                        className={`ml-1.5 px-1.5 py-0.5 rounded text-[8px] font-mono font-bold uppercase ${
+                          pendingOcrResult.es_marca_propia
+                            ? 'bg-red-600/25 text-red-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {pendingOcrResult.es_marca_propia ? 'Propio' : 'Competencia'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500 block text-[9px] uppercase">Monto y Moneda</span>
+                      <strong className="text-emerald-400 font-mono">
+                        {pendingOcrResult.monto_detectado !== null
+                          ? `${pendingOcrResult.moneda_detectada === 'VES' ? 'Bs.' : '$'} ${pendingOcrResult.monto_detectado.toFixed(2)} (${pendingOcrResult.moneda_detectada || '?'})`
+                          : 'No detectado'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500 block text-[9px] uppercase">Producto</span>
+                      <span className="text-neutral-200">
+                        {pendingOcrResult.producto_detectado || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-neutral-500 block text-[9px] uppercase">Presentación</span>
+                      <span className="text-neutral-200">
+                        {pendingOcrResult.presentacion_detectada || '—'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {pendingOcrResult.notas_lectura && (
+                  <p className="text-[10px] text-neutral-400 italic">
+                    Nota IA: {pendingOcrResult.notas_lectura}
+                  </p>
+                )}
+
+                {ocrAutoFillPlan && ocrAutoFillPlan.appliedCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="btn-ocr-apply-auto"
+                    onClick={handleApplyOcrSmartAutoFill}
+                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wide inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Confirmar y Precargar Automáticamente</span>
+                  </button>
+                )}
+
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="btn-ocr-apply-own"
+                    onClick={handleApplyOcrToOwn}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 text-white text-[10px] font-bold cursor-pointer"
+                  >
+                    Aplicar a Precio Propio
+                  </button>
+                  {competitors.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      data-testid={`btn-ocr-apply-comp-${idx}`}
+                      onClick={() => handleApplyOcrToCompetitor(idx)}
+                      className="px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-[10px] font-bold cursor-pointer"
+                    >
+                      Aplicar a Comp. {idx + 1}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    data-testid="btn-ocr-dismiss"
+                    onClick={() => setPendingOcrResult(null)}
+                    className="px-2.5 py-1.5 rounded-lg bg-black hover:bg-neutral-900 border border-neutral-800 text-neutral-400 hover:text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    Descartar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* BLOQUE 2: PRODUCTO PROPIO + MONEDA INDEPENDIENTE USD / BS */}
           <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
             <PortalProductSelector
               value={selectedProduct}
               onChange={(prod) => setSelectedProduct(prod)}
               products={products}
-              label="1. Producto Evaluado (Catálogo Oficial):"
+              label="2. Producto Evaluado (Catálogo Oficial):"
               testIdPrefix="precios-product"
             />
 
@@ -496,7 +822,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
           <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-300">
-                2. Matriz de Competencia ({competitors.length}/3 marcas):
+                3. Matriz de Competencia ({competitors.length}/3 marcas):
               </span>
               {competitors.length < 3 && (
                 <button
@@ -665,203 +991,11 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
             </div>
           </div>
 
-          {/* BLOQUE 3: FOTO FLEJE + LECTURA ASISTIDA CON IA (CONFIRMACIÓN HUMANA OBLIGATORIA) */}
-          <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400">
-                3. Foto del Hablador / Fleje (JPG/PNG/WebP · Máx. 5 MB):
-              </span>
-              {ocrAppliedMeta.assisted && (
-                <span className="px-2 py-0.5 rounded-full bg-red-600/20 border border-red-500/40 text-[9px] font-mono font-bold text-red-300 inline-flex items-center gap-1">
-                  <Sparkles className="w-2.5 h-2.5" />
-                  Asistido IA
-                </span>
-              )}
-            </div>
-
-            {photoPreviewUrl ? (
-              <div className="space-y-2.5">
-                <div className="relative aspect-video rounded-xl overflow-hidden border border-neutral-700 bg-black">
-                  <img
-                    src={photoPreviewUrl}
-                    alt="Fleje de precio"
-                    className="w-full h-full object-contain"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPhotoFile(null);
-                      setPhotoPreviewUrl(null);
-                      setPendingOcrResult(null);
-                      setOcrError(null);
-                    }}
-                    className="absolute top-2 right-2 p-1.5 rounded-full bg-black/80 text-white hover:text-red-400 cursor-pointer"
-                    aria-label="Eliminar foto del hablador"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  data-testid="btn-ocr-hablador"
-                  disabled={isScanningAi}
-                  onClick={() => void handleScanWithAi()}
-                  className="w-full py-2.5 px-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-red-500/45 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
-                >
-                  {isScanningAi ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin text-red-400" />
-                      <span>Leyendo hablador con IA...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-4 h-4 text-red-400" />
-                      <span>Leer etiqueta con IA (Confirmación obligatoria)</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            ) : (
-              <div className="border-2 border-dashed border-neutral-800 rounded-xl p-4 space-y-3 text-center bg-[#171717]/50">
-                <div className="flex flex-col items-center gap-1">
-                  <Camera className="w-6 h-6 text-red-500" />
-                  <span className="text-xs font-bold text-white">
-                    Capturar Foto del Hablador / Fleje
-                  </span>
-                  <span className="text-[10px] text-neutral-400">
-                    Luego podrás extraer marca, producto y precio automáticamente con IA
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="py-2 px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer">
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>Tomar Foto</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      onChange={handlePhotoChange}
-                      className="hidden"
-                    />
-                  </label>
-                  <label className="py-2 px-3 rounded-xl bg-[#0d0d0d] hover:bg-neutral-800 border border-neutral-700 text-white font-bold text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer">
-                    <ImageIcon className="w-3.5 h-3.5 text-neutral-300" />
-                    <span>Galería</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handlePhotoChange}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              </div>
-            )}
-
-            {ocrError && (
-              <div
-                role="alert"
-                data-testid="ocr-error-banner"
-                className="rounded-xl bg-amber-950/60 border border-amber-500/50 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2"
-              >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                <span>{ocrError}</span>
-              </div>
-            )}
-
-            {/* TARJETA DE CONFIRMACIÓN HUMANA OBLIGATORIA (JAMÁS GUARDA AUTOMÁTICAMENTE) */}
-            {pendingOcrResult && (
-              <div
-                data-testid="ocr-confirmation-card"
-                className="rounded-xl bg-[#121215] border border-red-500/55 p-3.5 space-y-3 shadow-lg"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-white inline-flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-red-400" />
-                    Revisa y confirma la lectura IA
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase border ${
-                      pendingOcrResult.confianza === 'alta'
-                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
-                        : pendingOcrResult.confianza === 'media'
-                          ? 'bg-amber-950/70 text-amber-300 border-amber-500/40'
-                          : 'bg-rose-950/70 text-rose-300 border-rose-500/40'
-                    }`}
-                  >
-                    Confianza: {pendingOcrResult.confianza}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-[11px] bg-black/60 rounded-lg p-2.5 border border-neutral-800">
-                  <div>
-                    <span className="text-neutral-500 block text-[9px] uppercase">Marca</span>
-                    <strong className="text-white">
-                      {pendingOcrResult.marca_detectada || 'No detectada'}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-neutral-500 block text-[9px] uppercase">Monto y Moneda</span>
-                    <strong className="text-emerald-400 font-mono">
-                      {pendingOcrResult.monto_detectado !== null
-                        ? `${pendingOcrResult.moneda_detectada === 'VES' ? 'Bs.' : '$'} ${pendingOcrResult.monto_detectado.toFixed(2)} (${pendingOcrResult.moneda_detectada || '?'})`
-                        : 'No detectado'}
-                    </strong>
-                  </div>
-                  <div>
-                    <span className="text-neutral-500 block text-[9px] uppercase">Producto</span>
-                    <span className="text-neutral-200">
-                      {pendingOcrResult.producto_detectado || '—'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-neutral-500 block text-[9px] uppercase">Presentación</span>
-                    <span className="text-neutral-200">
-                      {pendingOcrResult.presentacion_detectada || '—'}
-                    </span>
-                  </div>
-                </div>
-
-                {pendingOcrResult.notas_lectura && (
-                  <p className="text-[10px] text-neutral-400 italic">
-                    Nota IA: {pendingOcrResult.notas_lectura}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    data-testid="btn-ocr-apply-own"
-                    onClick={handleApplyOcrToOwn}
-                    className="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold cursor-pointer"
-                  >
-                    Aplicar a Precio Propio
-                  </button>
-                  {competitors.map((_, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      data-testid={`btn-ocr-apply-comp-${idx}`}
-                      onClick={() => handleApplyOcrToCompetitor(idx)}
-                      className="px-2.5 py-1.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-white text-[10px] font-bold cursor-pointer"
-                    >
-                      Aplicar a Comp. {idx + 1}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    data-testid="btn-ocr-dismiss"
-                    onClick={() => setPendingOcrResult(null)}
-                    className="px-2.5 py-1.5 rounded-lg bg-black hover:bg-neutral-900 border border-neutral-800 text-neutral-400 hover:text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                    Descartar
-                  </button>
-                </div>
-              </div>
-            )}
-
+          {/* BLOQUE 4: OBSERVACIONES ADICIONALES */}
+          <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-2 shadow-xl">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 block">
+              4. Observaciones de Góndola (Opcional):
+            </span>
             <textarea
               rows={2}
               value={observations}

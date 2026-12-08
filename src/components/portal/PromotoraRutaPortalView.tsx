@@ -1006,6 +1006,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
           photoFiles: photoBlobs,
           signatureBlob,
           shelfMetrics: action.shelfMetrics,
+          aiRecommendations: action.aiRecommendations,
           clientSubmissionId: action.id,
         });
         return;

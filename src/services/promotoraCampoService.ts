@@ -13,6 +13,10 @@ import {
 } from '../types/attendanceEvidences';
 import { isValidCoordinatePair } from '../utils/geofenceHaversine';
 import { isCanvasFrameSolidBlack } from '../utils/cameraFrameGuard';
+import type {
+  ShelfAiRecommendationPayload,
+  ShelfScanMetrics,
+} from '../types';
 import type { ClienteConVendedor, ProductoMaestro } from '../types/masterData';
 import type { RutaPromotoraRecord } from '../types/degustacionesPipeline';
 import type { VerifiedAuthProfile } from './authService';
@@ -2318,15 +2322,8 @@ export async function createPortalMerchandisingReport(params: {
   storeManagerPhone?: string;
   photoFiles: Array<File | Blob>;
   signatureBlob?: Blob | null;
-  shelfMetrics?: {
-    category: string;
-    ourFacings: number;
-    competitorFacings: number;
-    totalFacings: number;
-    shareOfShelfPercent: number;
-    outOfStockDetected: boolean;
-    popDetected: boolean;
-  };
+  shelfMetrics?: ShelfScanMetrics;
+  aiRecommendations?: ShelfAiRecommendationPayload;
   clientSubmissionId?: string | null;
 }): Promise<{ id: string }> {
   const cleanStore = String(params.store || '').trim();
@@ -2395,7 +2392,17 @@ export async function createPortalMerchandisingReport(params: {
       signedAt: getCaracasIsoTimestamp(),
       photoStoragePaths: uploadedPaths.filter((p) => p !== signaturePath),
       signatureStoragePath: signaturePath,
-      ...(params.shelfMetrics ? { category: params.shelfMetrics.category, metrics: params.shelfMetrics } : {}),
+      ...(params.shelfMetrics
+        ? {
+            category: params.shelfMetrics.category,
+            metrics: {
+              ...params.shelfMetrics,
+              codizulcaFacings:
+                params.shelfMetrics.codizulcaFacings ?? params.shelfMetrics.ourFacings,
+            },
+          }
+        : {}),
+      ...(params.aiRecommendations ? { aiRecommendations: params.aiRecommendations } : {}),
     });
 
     if (typeof client.rpc === 'function') {

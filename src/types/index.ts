@@ -353,6 +353,15 @@ export interface BcvRateSnapshot {
   fromCache?: boolean;
 }
 
+export interface PriceOcrDetectedTag {
+  marca_detectada: string | null;
+  producto_detectado: string | null;
+  presentacion_detectada: string | null;
+  monto_detectado: number | null;
+  moneda_detectada: 'USD' | 'VES' | null;
+  es_marca_propia: boolean;
+}
+
 export interface PriceOcrDetectionResult {
   marca_detectada: string | null;
   producto_detectado: string | null;
@@ -361,6 +370,77 @@ export interface PriceOcrDetectionResult {
   moneda_detectada: 'USD' | 'VES' | null;
   confianza: 'alta' | 'media' | 'baja';
   notas_lectura: string | null;
+  es_marca_propia?: boolean;
+  etiquetas_detectadas?: PriceOcrDetectedTag[];
+}
+
+export type ShelfPositionZone = 'OJOS' | 'MANOS' | 'SUELO' | 'MIXTO';
+
+export type ShelfCompetitiveStatus = 'LIDER' | 'COMPETITIVO' | 'EN_DESVENTAJA' | 'CRITICO';
+
+export interface ShelfScanMetrics {
+  category: string;
+  ourFacings: number;
+  codizulcaFacings?: number;
+  competitorFacings: number;
+  totalFacings: number;
+  shareOfShelfPercent: number;
+  outOfStockDetected: boolean;
+  popDetected: boolean;
+  estimatedOurSqMeters?: number;
+  estimatedCompetitorSqMeters?: number;
+  estimatedTotalShelfSqMeters?: number;
+  estimatedLinearMeters?: number;
+  gondolaWidthMeters?: number;
+  shelfLevelsVisible?: number;
+  shelfPosition?: ShelfPositionZone;
+  competitiveStatus?: ShelfCompetitiveStatus;
+  positioningScore?: number;
+  planogramCompliance?: number;
+  detectedOwnBrands?: string[];
+  detectedCompetitorBrands?: string[];
+  calibrationBasis?: string;
+  aiAssisted?: boolean;
+  aiConfidence?: 'alta' | 'media' | 'baja';
+}
+
+export interface ShelfAiRecommendationPayload {
+  generatedAt?: string;
+  overallScore?: number;
+  executiveSummary?: string;
+  shelfLayoutSuggestion?: string;
+  stockActionPlan?: string;
+  popPlacementAdvice?: string;
+  nextVisitPriority?: 'ALTA' | 'MEDIA' | 'BAJA';
+  actionItems?: string[];
+}
+
+export interface ShelfScanAiDetectionResult {
+  category_detected: string;
+  our_facings: number;
+  competitor_facings: number;
+  total_facings: number;
+  share_of_shelf_percent: number;
+  shelf_levels_visible: number;
+  shelf_position: ShelfPositionZone;
+  out_of_stock_detected: boolean;
+  pop_detected: boolean;
+  detected_own_brands: string[];
+  detected_competitor_brands: string[];
+  estimated_our_sq_meters: number;
+  estimated_competitor_sq_meters: number;
+  estimated_total_shelf_sq_meters: number;
+  estimated_linear_meters: number;
+  gondola_width_meters: number;
+  calibration_basis: string;
+  competitive_status: ShelfCompetitiveStatus;
+  positioning_score: number;
+  executive_summary: string;
+  shelf_layout_suggestion: string;
+  action_items: string[];
+  next_visit_priority: 'ALTA' | 'MEDIA' | 'BAJA';
+  confianza: 'alta' | 'media' | 'baja';
+  notas_escaneo: string | null;
 }
 
 export interface PriceDropAlertRecord {

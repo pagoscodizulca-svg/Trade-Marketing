@@ -1,15 +1,23 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
   Check,
   CheckCircle2,
+  Image as ImageIcon,
   Loader2,
   PenTool,
   RotateCcw,
+  Ruler,
   Sparkles,
+  Target,
   Trash2,
+  X,
 } from 'lucide-react';
+import type {
+  ShelfPositionZone,
+  ShelfScanAiDetectionResult,
+} from '../../types';
 import { getCaracasTodayYmd } from '../../types/attendanceEvidences';
 import {
   PORTAL_MERCHANDISING_ACTIVITIES,
@@ -22,11 +30,29 @@ import {
   type PortalProductOption,
   type PortalPromotoraContext,
 } from '../../services/promotoraCampoService';
+import { scanGondolaShelfWithAi } from '../../services/shelfScanService';
+import {
+  DEFAULT_GONDOLA_WIDTH_METERS,
+  SHELF_CATEGORY_PROFILES,
+  buildShelfAiRecommendationPayload,
+  computeShelfSpaceDiagnosis,
+  formatCompetitiveStatusLabel,
+  formatShelfPositionLabel,
+} from '../../utils/shelfSpaceEstimator';
 import { PortalProductSelector, PortalStoreSelector } from './PortalCatalogSelectors';
 import {
   enqueuePortalMerchandisingAction,
   isTransientOfflineOrNetworkError,
 } from '../../services/portalOfflineQueueService';
+
+const GONDOLA_WIDTH_PRESETS = [1.0, 1.2, 1.5, 2.0] as const;
+
+const SHELF_POSITION_OPTIONS: ReadonlyArray<{ id: ShelfPositionZone; label: string }> = [
+  { id: 'OJOS', label: 'Ojos' },
+  { id: 'MANOS', label: 'Manos' },
+  { id: 'SUELO', label: 'Suelo' },
+  { id: 'MIXTO', label: 'Mixto' },
+];
 
 interface PortalMerchandisingTabProps {
   context: PortalPromotoraContext;
@@ -48,7 +74,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
   onActionQueuedOffline,
 }) => {
   const [subTab, setSubTab] = useState<'escaneo_gondola' | 'certificacion_visita'>(
-    'certificacion_visita'
+    'escaneo_gondola'
   );
   const [address, setAddress] = useState('Pasillo Charcutería / Anaquel Principal');
   const [selectedActivities, setSelectedActivities] = useState<string[]>([
@@ -65,12 +91,28 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
   const [storeManagerRole, setStoreManagerRole] = useState<string>(PORTAL_STORE_MANAGER_ROLES[0]);
   const [storeManagerPhone, setStoreManagerPhone] = useState('');
 
-  // Escaneo góndola
+  // Escaneo góndola + calibración m² + visión IA
   const [shelfCategory, setShelfCategory] = useState('Embutidos Cocidos & Refrigerados');
-  const [ourFacings, setOurFacings] = useState(14);
-  const [compFacings, setCompFacings] = useState(18);
+  const [gondolaWidthMeters, setGondolaWidthMeters] = useState<number>(DEFAULT_GONDOLA_WIDTH_METERS);
+  const [shelfLevelsVisible, setShelfLevelsVisible] = useState<number>(3);
+  const [shelfPosition, setShelfPosition] = useState<ShelfPositionZone>('MIXTO');
+  const [ourFacings, setOurFacings] = useState(8);
+  const [compFacings, setCompFacings] = useState(14);
   const [outOfStockDetected, setOutOfStockDetected] = useState(false);
   const [popDetected, setPopDetected] = useState(true);
+  const [detectedOwnBrands, setDetectedOwnBrands] = useState<string[]>([]);
+  const [detectedCompetitorBrands, setDetectedCompetitorBrands] = useState<string[]>([]);
+
+  // Estado Escaneo IA (Confirmación humana obligatoria)
+  const [isScanningShelfAi, setIsScanningShelfAi] = useState(false);
+  const [shelfScanError, setShelfScanError] = useState<string | null>(null);
+  const [pendingShelfScan, setPendingShelfScan] = useState<ShelfScanAiDetectionResult | null>(null);
+  const [shelfAiMeta, setShelfAiMeta] = useState<{
+    assisted: boolean;
+    confidence: 'alta' | 'media' | 'baja' | null;
+    customLayoutSuggestion?: string;
+    customActionItems?: string[];
+  }>({ assisted: false, confidence: null });
 
   // Fotos (hasta 6)
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
@@ -165,8 +207,116 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
     setPhotoPreviews((prev) => [...prev, ...validUrls]);
   };
 
-  const totalFacings = ourFacings + compFacings;
-  const shareOfShelfPercent = totalFacings > 0 ? Math.round((ourFacings / totalFacings) * 100) : 0;
+  const liveShelfDiagnosis = useMemo(
+    () =>
+      computeShelfSpaceDiagnosis({
+        category: shelfCategory,
+        ourFacings,
+        competitorFacings: compFacings,
+        shelfLevelsVisible,
+        gondolaWidthMeters,
+        shelfPosition,
+        outOfStockDetected,
+        popDetected,
+        detectedOwnBrands,
+        detectedCompetitorBrands,
+      }),
+    [
+      shelfCategory,
+      ourFacings,
+      compFacings,
+      shelfLevelsVisible,
+      gondolaWidthMeters,
+      shelfPosition,
+      outOfStockDetected,
+      popDetected,
+      detectedOwnBrands,
+      detectedCompetitorBrands,
+    ]
+  );
+
+  const shareOfShelfPercent = liveShelfDiagnosis.metrics.shareOfShelfPercent;
+
+  const runShelfAiScan = async (file: File) => {
+    setShelfScanError(null);
+    setIsScanningShelfAi(true);
+    try {
+      const resp = await scanGondolaShelfWithAi(file, {
+        gondolaWidthMeters,
+        category: shelfCategory,
+      });
+      setPendingShelfScan(resp.result);
+    } catch (err) {
+      setShelfScanError(
+        err instanceof Error
+          ? err.message
+          : 'No se pudo analizar la góndola con IA. Puedes ajustar las caras y m² manualmente.'
+      );
+    } finally {
+      setIsScanningShelfAi(false);
+    }
+  };
+
+  const handleShelfPhotoCaptureForAi = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSubmitError(null);
+    setShelfScanError(null);
+    setPendingShelfScan(null);
+    try {
+      validatePortalImageFile(file);
+      if (photoFiles.length < 6) {
+        setPhotoFiles((prev) => [...prev, file]);
+        setPhotoPreviews((prev) => [...prev, URL.createObjectURL(file)]);
+      }
+      void runShelfAiScan(file);
+    } catch (err) {
+      setShelfScanError(err instanceof Error ? err.message : 'Foto de góndola inválida.');
+    }
+  };
+
+  const handleApplyShelfAiScan = () => {
+    if (!pendingShelfScan) return;
+    setShelfCategory(pendingShelfScan.category_detected);
+    setOurFacings(pendingShelfScan.our_facings);
+    setCompFacings(pendingShelfScan.competitor_facings);
+    setShelfLevelsVisible(pendingShelfScan.shelf_levels_visible);
+    setShelfPosition(pendingShelfScan.shelf_position);
+    setOutOfStockDetected(pendingShelfScan.out_of_stock_detected);
+    setPopDetected(pendingShelfScan.pop_detected);
+    setDetectedOwnBrands(pendingShelfScan.detected_own_brands);
+    setDetectedCompetitorBrands(pendingShelfScan.detected_competitor_brands);
+    setShelfAiMeta({
+      assisted: true,
+      confidence: pendingShelfScan.confianza,
+      customLayoutSuggestion: pendingShelfScan.shelf_layout_suggestion,
+      customActionItems: pendingShelfScan.action_items,
+    });
+    if (!observations.trim() && pendingShelfScan.shelf_layout_suggestion) {
+      setObservations(pendingShelfScan.shelf_layout_suggestion);
+    }
+    setPendingShelfScan(null);
+    onNotify(
+      `Escaneo IA aplicado (${pendingShelfScan.estimated_our_sq_meters.toFixed(2)} m² · ${pendingShelfScan.share_of_shelf_percent}% SoS). Revisa y guarda.`
+    );
+  };
+
+  const buildCurrentShelfSubmissionPayloads = () => {
+    if (subTab !== 'escaneo_gondola') {
+      return { shelfMetrics: undefined, aiRecommendations: undefined };
+    }
+    const enrichedMetrics = {
+      ...liveShelfDiagnosis.metrics,
+      aiAssisted: shelfAiMeta.assisted,
+      ...(shelfAiMeta.confidence ? { aiConfidence: shelfAiMeta.confidence } : {}),
+    };
+    const aiRecommendations = buildShelfAiRecommendationPayload(liveShelfDiagnosis, {
+      shelfLayoutSuggestion: shelfAiMeta.customLayoutSuggestion,
+      actionItems: shelfAiMeta.customActionItems,
+    });
+    return { shelfMetrics: enrichedMetrics, aiRecommendations };
+  };
 
   const handleSubmit = async () => {
     if (isSubmitting || isSubmittingRef.current) return;
@@ -179,6 +329,8 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
       setSubmitError('Selecciona al menos una labor ejecutada en anaquel.');
       return;
     }
+
+    const { shelfMetrics, aiRecommendations } = buildCurrentShelfSubmissionPayloads();
 
     isSubmittingRef.current = true;
     setIsSubmitting(true);
@@ -206,7 +358,11 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
         time: nowTime,
         activities:
           subTab === 'escaneo_gondola'
-            ? ['Escaneo Inteligente de Góndolas', 'Medición de Share of Shelf']
+            ? [
+                'Escaneo Inteligente de Góndolas',
+                'Medición de Share of Shelf y m²',
+                ...(shelfAiMeta.assisted ? ['Auditoría Visual Asistida con IA'] : []),
+              ]
             : selectedActivities,
         productDetail,
         observations,
@@ -216,22 +372,16 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
         photoFiles,
         signatureBlob,
         clientSubmissionId: clientSubmissionIdRef.current,
-        shelfMetrics:
-          subTab === 'escaneo_gondola'
-            ? {
-                category: shelfCategory,
-                ourFacings,
-                competitorFacings: compFacings,
-                totalFacings,
-                shareOfShelfPercent,
-                outOfStockDetected,
-                popDetected,
-              }
-            : undefined,
+        shelfMetrics,
+        aiRecommendations,
       });
 
       setSavedSuccess(true);
-      onNotify('Informe de Merchandising sincronizado con Módulo 1 → Merchandising');
+      onNotify(
+        subTab === 'escaneo_gondola'
+          ? `Escaneo de góndola guardado (${liveShelfDiagnosis.metrics.estimatedOurSqMeters?.toFixed(2)} m² · ${shareOfShelfPercent}% SoS)`
+          : 'Informe de Merchandising sincronizado con Módulo 1 → Merchandising'
+      );
     } catch (err) {
       if (isTransientOfflineOrNetworkError(err)) {
         try {
@@ -256,7 +406,11 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
             time: nowTime,
             activities:
               subTab === 'escaneo_gondola'
-                ? ['Escaneo Inteligente de Góndolas', 'Medición de Share of Shelf']
+                ? [
+                    'Escaneo Inteligente de Góndolas',
+                    'Medición de Share of Shelf y m²',
+                    ...(shelfAiMeta.assisted ? ['Auditoría Visual Asistida con IA'] : []),
+                  ]
                 : selectedActivities,
             productDetail,
             observations,
@@ -265,18 +419,8 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
             storeManagerPhone,
             photoFiles,
             signatureBlob: offlineSignatureBlob,
-            shelfMetrics:
-              subTab === 'escaneo_gondola'
-                ? {
-                    category: shelfCategory,
-                    ourFacings,
-                    competitorFacings: compFacings,
-                    totalFacings,
-                    shareOfShelfPercent,
-                    outOfStockDetected,
-                    popDetected,
-                  }
-                : undefined,
+            shelfMetrics,
+            aiRecommendations,
           });
           clientSubmissionIdRef.current = generateClientSubmissionId();
           setSavedSuccess(true);
@@ -345,6 +489,11 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
               setObservations('');
               setStoreManagerName('');
               setHasSignature(false);
+              setPendingShelfScan(null);
+              setShelfScanError(null);
+              setShelfAiMeta({ assisted: false, confidence: null });
+              setDetectedOwnBrands([]);
+              setDetectedCompetitorBrands([]);
               clientSubmissionIdRef.current = generateClientSubmissionId();
               setSavedSuccess(false);
             }}
@@ -376,83 +525,403 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
           </div>
 
           {subTab === 'escaneo_gondola' ? (
-            <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
-              <label className="text-[10px] font-bold uppercase text-neutral-400 block">
-                Categoría de Anaquel & Share of Shelf:
-              </label>
-              <input
-                type="text"
-                value={shelfCategory}
-                onChange={(e) => setShelfCategory(e.target.value)}
-                className="w-full bg-[#171717] border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
-              />
-              <div className="grid grid-cols-3 gap-2 text-center font-mono">
-                <div className="bg-[#171717] rounded-xl p-2.5 border border-neutral-800">
-                  <span className="text-[9px] text-neutral-400 block">Frentes Propios</span>
-                  <div className="flex items-center justify-center gap-2 mt-1">
-                    <button
-                      type="button"
-                      onClick={() => setOurFacings((v) => Math.max(0, v - 1))}
-                      className="w-6 h-6 rounded bg-neutral-800 text-white font-bold cursor-pointer"
+            <div className="space-y-3" data-testid="portal-shelf-scan-section">
+              {/* BLOQUE A: ESCANEO CON FOTO IA (CARAS + M² + COACH MARKETING) */}
+              <div className="bg-[#0d0d0d] border border-red-500/40 rounded-2xl p-4 space-y-3 shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-red-400" />
+                    <span className="text-[11px] font-black uppercase tracking-wider text-white">
+                      Escaneo Visual de Góndola con IA
+                    </span>
+                  </div>
+                  {shelfAiMeta.assisted && (
+                    <span
+                      data-testid="shelf-ai-applied-badge"
+                      className="px-2 py-0.5 rounded-full bg-emerald-600/20 border border-emerald-500/40 text-[9px] font-mono font-bold text-emerald-300 inline-flex items-center gap-1"
                     >
-                      -
-                    </button>
-                    <strong className="text-sm text-white">{ourFacings}</strong>
-                    <button
-                      type="button"
-                      onClick={() => setOurFacings((v) => v + 1)}
-                      className="w-6 h-6 rounded bg-red-600 text-white font-bold cursor-pointer"
-                    >
-                      +
-                    </button>
+                      <Sparkles className="w-2.5 h-2.5" />
+                      Escaneado IA ({shelfAiMeta.confidence || 'media'})
+                    </span>
+                  )}
+                </div>
+
+                {/* Calibración de ancho del módulo para cálculo de m² */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#151515] border border-neutral-800 rounded-xl px-3 py-2">
+                  <span className="text-[10px] font-bold text-neutral-300 inline-flex items-center gap-1">
+                    <Ruler className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Ancho módulo góndola:</span>
+                  </span>
+                  <div className="inline-flex items-center gap-1">
+                    {GONDOLA_WIDTH_PRESETS.map((width) => (
+                      <button
+                        key={width}
+                        type="button"
+                        data-testid={`shelf-width-${width}`}
+                        onClick={() => setGondolaWidthMeters(width)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold cursor-pointer transition ${
+                          gondolaWidthMeters === width
+                            ? 'bg-red-600 text-white'
+                            : 'bg-neutral-900 text-neutral-400 hover:text-white border border-neutral-800'
+                        }`}
+                      >
+                        {width.toFixed(1)}m
+                      </button>
+                    ))}
                   </div>
                 </div>
-                <div className="bg-[#171717] rounded-xl p-2.5 border border-neutral-800">
-                  <span className="text-[9px] text-neutral-400 block">Competencia</span>
-                  <div className="flex items-center justify-center gap-2 mt-1">
-                    <button
-                      type="button"
-                      onClick={() => setCompFacings((v) => Math.max(0, v - 1))}
-                      className="w-6 h-6 rounded bg-neutral-800 text-white font-bold cursor-pointer"
-                    >
-                      -
-                    </button>
-                    <strong className="text-sm text-amber-400">{compFacings}</strong>
-                    <button
-                      type="button"
-                      onClick={() => setCompFacings((v) => v + 1)}
-                      className="w-6 h-6 rounded bg-neutral-700 text-white font-bold cursor-pointer"
-                    >
-                      +
-                    </button>
+
+                <div className="border-2 border-dashed border-red-500/35 rounded-xl p-3.5 space-y-2.5 text-center bg-red-950/15">
+                  <p className="text-[11px] text-neutral-200 font-semibold">
+                    Toma una foto frontal del stand/anaquel para medir <strong>m²</strong>,{' '}
+                    <strong>caras</strong>, <strong>Share of Shelf</strong> y recibir recomendaciones de marketing
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="py-2.5 px-3 rounded-xl bg-red-600 hover:bg-red-500 text-white font-black text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-red-900/25">
+                      {isScanningShelfAi ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isScanningShelfAi ? 'Analizando...' : 'Foto Góndola IA'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        disabled={isScanningShelfAi}
+                        onChange={handleShelfPhotoCaptureForAi}
+                        className="hidden"
+                      />
+                    </label>
+                    <label className="py-2.5 px-3 rounded-xl bg-[#0d0d0d] hover:bg-neutral-800 border border-neutral-700 text-white font-bold text-[11px] uppercase flex items-center justify-center gap-1.5 cursor-pointer">
+                      <ImageIcon className="w-3.5 h-3.5 text-neutral-300" />
+                      <span>Galería IA</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={isScanningShelfAi}
+                        onChange={handleShelfPhotoCaptureForAi}
+                        className="hidden"
+                      />
+                    </label>
                   </div>
                 </div>
-                <div className="bg-[#171717] rounded-xl p-2.5 border border-emerald-500/30">
-                  <span className="text-[9px] text-neutral-400 block">Share of Shelf</span>
-                  <strong className="text-lg text-emerald-400 block mt-0.5">
-                    {shareOfShelfPercent}%
-                  </strong>
-                </div>
+
+                {shelfScanError && (
+                  <div
+                    role="alert"
+                    data-testid="shelf-ai-error-banner"
+                    className="rounded-xl bg-amber-950/60 border border-amber-500/50 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                    <span>{shelfScanError}</span>
+                  </div>
+                )}
+
+                {/* TARJETA DE CONFIRMACIÓN HUMANA OBLIGATORIA PARA ESCANEO GÓNDOLA IA */}
+                {pendingShelfScan && (
+                  <div
+                    data-testid="shelf-ai-confirmation-card"
+                    className="rounded-xl bg-[#121216] border border-red-500/60 p-3.5 space-y-3 shadow-xl"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black uppercase tracking-wider text-white inline-flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-red-400" />
+                        Diagnóstico IA de Góndola (Confirmar)
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase border ${
+                          pendingShelfScan.confianza === 'alta'
+                            ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                            : pendingShelfScan.confianza === 'media'
+                              ? 'bg-amber-950/70 text-amber-300 border-amber-500/40'
+                              : 'bg-rose-950/70 text-rose-300 border-rose-500/40'
+                        }`}
+                      >
+                        Confianza: {pendingShelfScan.confianza}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 text-center font-mono bg-black/60 rounded-lg p-2.5 border border-neutral-800">
+                      <div>
+                        <span className="text-[9px] text-neutral-500 block uppercase">Espacio Propio</span>
+                        <strong className="text-sm text-emerald-400">
+                          {pendingShelfScan.estimated_our_sq_meters.toFixed(2)} m²
+                        </strong>
+                        <span className="text-[9px] text-neutral-400 block">
+                          {pendingShelfScan.our_facings} caras
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[9px] text-neutral-500 block uppercase">Competencia</span>
+                        <strong className="text-sm text-amber-400">
+                          {pendingShelfScan.estimated_competitor_sq_meters.toFixed(2)} m²
+                        </strong>
+                        <span className="text-[9px] text-neutral-400 block">
+                          {pendingShelfScan.competitor_facings} caras
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[9px] text-neutral-500 block uppercase">Share of Shelf</span>
+                        <strong className="text-sm text-white">
+                          {pendingShelfScan.share_of_shelf_percent}%
+                        </strong>
+                        <span className="text-[9px] text-red-300 block">
+                          Score {pendingShelfScan.positioning_score}/100
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] bg-black/50 rounded-lg p-2.5 border border-neutral-800 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                        <span className="text-neutral-400">
+                          Posición:{' '}
+                          <strong className="text-white">
+                            {formatShelfPositionLabel(pendingShelfScan.shelf_position)}
+                          </strong>
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-red-600/20 border border-red-500/35 text-red-200 font-bold uppercase text-[9px]">
+                          {formatCompetitiveStatusLabel(pendingShelfScan.competitive_status)}
+                        </span>
+                      </div>
+                      <p className="text-neutral-200 font-semibold">
+                        {pendingShelfScan.shelf_layout_suggestion}
+                      </p>
+                      {pendingShelfScan.action_items.length > 0 && (
+                        <ul className="list-disc list-inside text-[10px] text-emerald-200 space-y-0.5">
+                          {pendingShelfScan.action_items.map((item, idx) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <p className="text-[9px] text-neutral-500 font-mono">
+                        {pendingShelfScan.calibration_basis}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid="btn-shelf-apply-ai"
+                        onClick={handleApplyShelfAiScan}
+                        className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wide inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>Confirmar y Aplicar Métricas IA</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="btn-shelf-dismiss-ai"
+                        onClick={() => setPendingShelfScan(null)}
+                        className="py-2.5 px-3 rounded-xl bg-black hover:bg-neutral-900 border border-neutral-800 text-neutral-400 hover:text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Descartar</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <label className="flex items-center gap-2 p-2 rounded-xl bg-[#171717] border border-neutral-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={popDetected}
-                    onChange={(e) => setPopDetected(e.target.checked)}
-                    className="accent-red-600"
-                  />
-                  <span>Material POP visible</span>
-                </label>
-                <label className="flex items-center gap-2 p-2 rounded-xl bg-[#171717] border border-neutral-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={outOfStockDetected}
-                    onChange={(e) => setOutOfStockDetected(e.target.checked)}
-                    className="accent-red-600"
-                  />
-                  <span>Quiebre de Stock</span>
-                </label>
+
+              {/* BLOQUE B: MÉTRICAS EN VIVO (M², CARAS, POSICIÓN) + COACH DE MARKETING */}
+              <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[10px] font-bold uppercase text-neutral-400">
+                    Categoría de Anaquel & Medición Competitiva:
+                  </label>
+                  <span
+                    data-testid="shelf-live-status-badge"
+                    className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase border ${
+                      liveShelfDiagnosis.metrics.competitiveStatus === 'LIDER'
+                        ? 'bg-emerald-950/70 text-emerald-300 border-emerald-500/40'
+                        : liveShelfDiagnosis.metrics.competitiveStatus === 'COMPETITIVO'
+                          ? 'bg-sky-950/70 text-sky-300 border-sky-500/40'
+                          : liveShelfDiagnosis.metrics.competitiveStatus === 'EN_DESVENTAJA'
+                            ? 'bg-amber-950/70 text-amber-300 border-amber-500/40'
+                            : 'bg-rose-950/70 text-rose-300 border-rose-500/40'
+                    }`}
+                  >
+                    {formatCompetitiveStatusLabel(liveShelfDiagnosis.metrics.competitiveStatus)} ·{' '}
+                    {liveShelfDiagnosis.metrics.positioningScore}/100
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {SHELF_CATEGORY_PROFILES.map((prof) => (
+                    <button
+                      key={prof.key}
+                      type="button"
+                      onClick={() => setShelfCategory(prof.label)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer transition ${
+                        shelfCategory === prof.label
+                          ? 'bg-red-600/25 border border-red-500/60 text-white'
+                          : 'bg-[#171717] border border-neutral-800 text-neutral-400 hover:text-white'
+                      }`}
+                    >
+                      {prof.label}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  value={shelfCategory}
+                  onChange={(e) => setShelfCategory(e.target.value)}
+                  className="w-full bg-[#171717] border border-neutral-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                />
+
+                {/* Tarjetas de Caras y Share of Shelf */}
+                <div className="grid grid-cols-3 gap-2 text-center font-mono">
+                  <div className="bg-[#171717] rounded-xl p-2.5 border border-neutral-800">
+                    <span className="text-[9px] text-neutral-400 block">Frentes Propios</span>
+                    <div className="flex items-center justify-center gap-2 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => setOurFacings((v) => Math.max(0, v - 1))}
+                        className="w-6 h-6 rounded bg-neutral-800 text-white font-bold cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <strong className="text-sm text-white">{ourFacings}</strong>
+                      <button
+                        type="button"
+                        onClick={() => setOurFacings((v) => v + 1)}
+                        className="w-6 h-6 rounded bg-red-600 text-white font-bold cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bg-[#171717] rounded-xl p-2.5 border border-neutral-800">
+                    <span className="text-[9px] text-neutral-400 block">Competencia</span>
+                    <div className="flex items-center justify-center gap-2 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => setCompFacings((v) => Math.max(0, v - 1))}
+                        className="w-6 h-6 rounded bg-neutral-800 text-white font-bold cursor-pointer"
+                      >
+                        -
+                      </button>
+                      <strong className="text-sm text-amber-400">{compFacings}</strong>
+                      <button
+                        type="button"
+                        onClick={() => setCompFacings((v) => v + 1)}
+                        className="w-6 h-6 rounded bg-neutral-700 text-white font-bold cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <div className="bg-[#171717] rounded-xl p-2.5 border border-emerald-500/30">
+                    <span className="text-[9px] text-neutral-400 block">Share of Shelf</span>
+                    <strong className="text-lg text-emerald-400 block mt-0.5">
+                      {shareOfShelfPercent}%
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Panel en vivo de Metros Cuadrados (m²) y Lineales */}
+                <div
+                  data-testid="shelf-sqm-metrics-panel"
+                  className="grid grid-cols-3 gap-2 text-center font-mono bg-[#141418] border border-neutral-800 rounded-xl p-2.5"
+                >
+                  <div>
+                    <span className="text-[9px] text-neutral-400 block uppercase">Nuestro Espacio</span>
+                    <strong className="text-sm text-emerald-400">
+                      {(liveShelfDiagnosis.metrics.estimatedOurSqMeters ?? 0).toFixed(2)} m²
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[9px] text-neutral-400 block uppercase">Espacio Comp.</span>
+                    <strong className="text-sm text-amber-400">
+                      {(liveShelfDiagnosis.metrics.estimatedCompetitorSqMeters ?? 0).toFixed(2)} m²
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[9px] text-neutral-400 block uppercase">Metros Lineales</span>
+                    <strong className="text-sm text-white">
+                      {(liveShelfDiagnosis.metrics.estimatedLinearMeters ?? 0).toFixed(2)} m
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Altura / Zona de visibilidad en anaquel */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-bold uppercase text-neutral-400">
+                      Altura predominante en anaquel:
+                    </span>
+                    <span className="font-mono text-neutral-300">
+                      {shelfLevelsVisible} niveles visibles
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {SHELF_POSITION_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`shelf-pos-${opt.id}`}
+                        onClick={() => setShelfPosition(opt.id)}
+                        className={`py-1.5 rounded-lg text-[10px] font-bold uppercase cursor-pointer transition ${
+                          shelfPosition === opt.id
+                            ? 'bg-red-600 text-white'
+                            : 'bg-[#171717] border border-neutral-800 text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-[#171717] border border-neutral-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={popDetected}
+                      onChange={(e) => setPopDetected(e.target.checked)}
+                      className="accent-red-600"
+                    />
+                    <span>Material POP visible</span>
+                  </label>
+                  <label className="flex items-center gap-2 p-2 rounded-xl bg-[#171717] border border-neutral-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={outOfStockDetected}
+                      onChange={(e) => setOutOfStockDetected(e.target.checked)}
+                      className="accent-red-600"
+                    />
+                    <span>Quiebre de Stock</span>
+                  </label>
+                </div>
+
+                {/* Coach Táctico de Marketing para la Promotora en Piso de Venta */}
+                <div
+                  data-testid="shelf-marketing-coach-box"
+                  className="p-3 rounded-xl bg-gradient-to-br from-red-950/35 to-[#151518] border border-red-500/35 space-y-2"
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-red-300">
+                    <Target className="w-3.5 h-3.5 text-red-400" />
+                    <span>Recomendación de Marketing en Piso de Venta</span>
+                  </div>
+                  <p className="text-[11px] text-white font-semibold leading-snug">
+                    {shelfAiMeta.customLayoutSuggestion || liveShelfDiagnosis.shelfLayoutSuggestion}
+                  </p>
+                  <ul className="space-y-1 text-[10px] text-neutral-300">
+                    {(shelfAiMeta.customActionItems && shelfAiMeta.customActionItems.length > 0
+                      ? shelfAiMeta.customActionItems
+                      : liveShelfDiagnosis.actionItems
+                    ).map((rec, i) => (
+                      <li key={i} className="flex items-start gap-1.5">
+                        <span className="text-emerald-400 font-bold">•</span>
+                        <span>{rec}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-[9px] text-neutral-500 font-mono">
+                    {liveShelfDiagnosis.metrics.calibrationBasis}
+                  </p>
+                </div>
               </div>
             </div>
           ) : (

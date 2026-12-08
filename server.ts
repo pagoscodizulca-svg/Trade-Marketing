@@ -62,6 +62,7 @@ import { createPromotoraLoginHandler } from './src/server/promotoraLoginHandler'
 import { defaultMasterDataErpHandlers } from './src/server/masterDataErpHandler';
 import { defaultBcvRateHandlers } from './src/server/bcvRateHandler';
 import { defaultPriceOcrHandlers } from './src/server/priceOcrHandler';
+import { defaultShelfScanHandlers } from './src/server/shelfScanHandler';
 import { defaultPriceAlertsHandlers } from './src/server/priceAlertsHandler';
 import { defaultGeoFallbackHandler } from './src/server/geoFallbackHandler';
 import {
@@ -844,6 +845,43 @@ export function registerPriceIntelligenceRoutes(
 }
 
 registerPriceIntelligenceRoutes(app);
+
+// ============================================================================
+// 1.N-BIS. ESCANEO INTELIGENTE DE GÓNDOLAS CON IA (CARAS, M², POSICIONAMIENTO)
+// ============================================================================
+const shelfScanPerUserRateLimiter = createRateLimiter({
+  name: 'gondola-shelf-scan-user',
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 20,
+});
+
+export interface ShelfScanRouteDeps {
+  rateLimiter: express.RequestHandler;
+  actorAuth: express.RequestHandler;
+  scanHandler: express.RequestHandler;
+}
+
+export function registerShelfScanRoutes(
+  targetApp: express.Express,
+  deps: ShelfScanRouteDeps = {
+    rateLimiter: shelfScanPerUserRateLimiter,
+    actorAuth: requireAttendanceActorAuth,
+    scanHandler: defaultShelfScanHandlers.handleScanGondolaShelf,
+  }
+): void {
+  targetApp.post(
+    ['/api/merchandising/escanear-gondola', '/api/escanear-gondola'],
+    deps.actorAuth,
+    deps.rateLimiter,
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp', 'application/octet-stream', '*/*'],
+      limit: '5.5mb',
+    }),
+    deps.scanHandler
+  );
+}
+
+registerShelfScanRoutes(app);
 
 // ============================================================================
 // 1.O. RESPALDO GEOGRÁFICO AUDITADO (CAPA 3 · CERO BLOQUEO GPS EN MÓVIL)

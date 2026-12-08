@@ -77,6 +77,10 @@ import { AnimatedTabContainer } from '../ui/AnimatedTabContainer';
 import { buildDailyPromotoraAttendanceViewModels } from '../../services/attendanceEvidencesService';
 import { signPortalStoragePathsBatch } from '../../services/promotoraCampoService';
 import {
+  formatCompetitiveStatusLabel,
+  formatShelfPositionLabel,
+} from '../../utils/shelfSpaceEstimator';
+import {
   DegustacionNotificationItem,
   OperationalSupplies,
   PriceComparisonThreeBrands,
@@ -7348,6 +7352,43 @@ export const FieldPromotoraView: React.FC = () => {
                             </div>
                           </div>
 
+                          {/* Métricas de Escaneo de Góndola (m², SoS y Posición) */}
+                          {report.metrics &&
+                            ((report.metrics.shareOfShelfPercent ?? 0) > 0 ||
+                              (report.metrics.estimatedOurSqMeters ?? 0) > 0 ||
+                              (report.metrics.codizulcaFacings ?? report.metrics.ourFacings ?? 0) > 0) && (
+                              <div className="p-2.5 rounded-xl bg-zinc-900/75 border border-red-500/20 space-y-1.5 text-[11px]">
+                                <div className="flex items-center justify-between gap-1.5">
+                                  <span className="font-mono font-bold text-emerald-400">
+                                    {typeof report.metrics.estimatedOurSqMeters === 'number'
+                                      ? `${report.metrics.estimatedOurSqMeters.toFixed(2)} m²`
+                                      : `${report.metrics.codizulcaFacings ?? report.metrics.ourFacings ?? 0} caras`}
+                                    {' · '}
+                                    SoS {report.metrics.shareOfShelfPercent ?? 0}%
+                                  </span>
+                                  {report.metrics.aiAssisted && (
+                                    <span className="px-1.5 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-[9px] font-mono font-bold text-red-300 uppercase">
+                                      IA
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-400 font-mono">
+                                  <span>
+                                    Caras: {report.metrics.codizulcaFacings ?? report.metrics.ourFacings ?? 0}/
+                                    {report.metrics.totalFacings ?? 0}
+                                  </span>
+                                  {report.metrics.shelfPosition && (
+                                    <span>· {formatShelfPositionLabel(report.metrics.shelfPosition)}</span>
+                                  )}
+                                </div>
+                                {report.aiRecommendations?.shelfLayoutSuggestion && (
+                                  <p className="text-[10px] text-zinc-300 line-clamp-2 italic">
+                                    {report.aiRecommendations.shelfLayoutSuggestion}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
                           {/* Actividades realizadas */}
                           {report.activities && report.activities.length > 0 && (
                             <div className="space-y-1">
@@ -7484,30 +7525,94 @@ export const FieldPromotoraView: React.FC = () => {
                       </span>
                     </div>
                     <div className="p-4 rounded-xl bg-zinc-900/80 border border-white/10">
-                      <span className="text-[10px] font-mono uppercase text-zinc-500 block">
-                        Métricas de Góndola
-                      </span>
-                      <div className="flex items-center gap-3 mt-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-mono uppercase text-zinc-500 block">
+                          Métricas de Góndola
+                        </span>
+                        {selectedMerchReportForAudit.metrics?.aiAssisted && (
+                          <span className="px-1.5 py-0.5 rounded bg-red-600/20 border border-red-500/40 text-[9px] font-mono font-bold text-red-300 uppercase">
+                            Escaneo IA
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 mt-1">
                         <div>
-                          <span className="text-xs text-zinc-400">Caras (Facings): </span>
+                          <span className="text-xs text-zinc-400">Caras: </span>
                           <strong className="text-white font-mono">
-                            {selectedMerchReportForAudit.metrics?.codizulcaFacings || 14} /{' '}
-                            {selectedMerchReportForAudit.metrics?.totalFacings || 32}
+                            {selectedMerchReportForAudit.metrics?.codizulcaFacings ??
+                              selectedMerchReportForAudit.metrics?.ourFacings ??
+                              0}{' '}
+                            / {selectedMerchReportForAudit.metrics?.totalFacings ?? 0}
                           </strong>
                         </div>
                         <div>
                           <span className="text-xs text-zinc-400">SoS: </span>
                           <strong className="text-amber-400 font-mono">
-                            {selectedMerchReportForAudit.metrics?.shareOfShelfPercent || 44}%
+                            {selectedMerchReportForAudit.metrics?.shareOfShelfPercent ?? 0}%
                           </strong>
                         </div>
+                        {typeof selectedMerchReportForAudit.metrics?.estimatedOurSqMeters ===
+                          'number' && (
+                          <div>
+                            <span className="text-xs text-zinc-400">Espacio: </span>
+                            <strong className="text-emerald-400 font-mono">
+                              {selectedMerchReportForAudit.metrics.estimatedOurSqMeters.toFixed(2)}{' '}
+                              m²
+                            </strong>
+                          </div>
+                        )}
                       </div>
                       <span className="text-[11px] text-emerald-400 font-mono mt-0.5 block">
-                        Cumplimiento Planograma:{' '}
-                        {selectedMerchReportForAudit.metrics?.planogramCompliance || 95}%
+                        {selectedMerchReportForAudit.metrics?.shelfPosition
+                          ? `${formatShelfPositionLabel(selectedMerchReportForAudit.metrics.shelfPosition)} · `
+                          : ''}
+                        Score:{' '}
+                        {selectedMerchReportForAudit.metrics?.positioningScore ??
+                          selectedMerchReportForAudit.metrics?.planogramCompliance ??
+                          0}
+                        /100
                       </span>
                     </div>
                   </div>
+
+                  {/* Diagnóstico y Recomendaciones de Marketing IA */}
+                  {selectedMerchReportForAudit.aiRecommendations && (
+                    <div className="p-4 rounded-xl bg-gradient-to-br from-red-950/30 to-zinc-900/80 border border-red-500/30 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-xs font-black uppercase tracking-wider text-red-300">
+                          Diagnóstico & Recomendaciones de Marketing en Góndola
+                        </h4>
+                        {selectedMerchReportForAudit.metrics?.competitiveStatus && (
+                          <span className="px-2 py-0.5 rounded-full bg-red-600/20 border border-red-500/40 text-[10px] font-mono font-bold text-red-200 uppercase">
+                            {formatCompetitiveStatusLabel(
+                              selectedMerchReportForAudit.metrics.competitiveStatus
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      {selectedMerchReportForAudit.aiRecommendations.executiveSummary && (
+                        <p className="text-xs text-zinc-200">
+                          {selectedMerchReportForAudit.aiRecommendations.executiveSummary}
+                        </p>
+                      )}
+                      {selectedMerchReportForAudit.aiRecommendations.shelfLayoutSuggestion && (
+                        <p className="text-xs text-white font-semibold">
+                          Sugerencia de Exhibición:{' '}
+                          {selectedMerchReportForAudit.aiRecommendations.shelfLayoutSuggestion}
+                        </p>
+                      )}
+                      {Array.isArray(selectedMerchReportForAudit.aiRecommendations.actionItems) &&
+                        selectedMerchReportForAudit.aiRecommendations.actionItems.length > 0 && (
+                          <ul className="space-y-1 text-xs text-emerald-200">
+                            {selectedMerchReportForAudit.aiRecommendations.actionItems.map(
+                              (actionItem, idx) => (
+                                <li key={idx}>• {actionItem}</li>
+                              )
+                            )}
+                          </ul>
+                        )}
+                    </div>
+                  )}
 
                   {/* Lista de Actividades Ejecutadas */}
                   <div className="p-4 rounded-xl bg-zinc-900/60 border border-white/10 space-y-3">

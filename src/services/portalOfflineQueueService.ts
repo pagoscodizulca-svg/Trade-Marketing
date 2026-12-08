@@ -8,6 +8,10 @@
 
 import type { EjecucionPdvInput, RutaPromotoraRecord } from '../types/degustacionesPipeline';
 import type {
+  ShelfAiRecommendationPayload,
+  ShelfScanMetrics,
+} from '../types';
+import type {
   AttendanceLocationSource,
   SlotFotoAsistencia,
 } from '../types/attendanceEvidences';
@@ -155,15 +159,8 @@ export interface QueuedPortalMerchandisingAction {
   storeManagerPhone?: string;
   photosBase64: Array<{ base64: string; mimeType: AllowedIncidenciaPhotoMime }>;
   signatureBase64?: string | null;
-  shelfMetrics?: {
-    category: string;
-    ourFacings: number;
-    competitorFacings: number;
-    totalFacings: number;
-    shareOfShelfPercent: number;
-    outOfStockDetected: boolean;
-    popDetected: boolean;
-  };
+  shelfMetrics?: ShelfScanMetrics;
+  aiRecommendations?: ShelfAiRecommendationPayload;
   attemptCount: number;
   nextRetryAtMs: number;
   lastError: string | null;
@@ -819,6 +816,7 @@ export async function enqueuePortalMerchandisingAction(input: {
   photoFiles: Blob[];
   signatureBlob?: Blob | null;
   shelfMetrics?: QueuedPortalMerchandisingAction['shelfMetrics'];
+  aiRecommendations?: QueuedPortalMerchandisingAction['aiRecommendations'];
   nowMs?: number;
 }): Promise<QueuedPortalMerchandisingAction> {
   const photosBase64: Array<{ base64: string; mimeType: AllowedIncidenciaPhotoMime }> = [];
@@ -848,6 +846,7 @@ export async function enqueuePortalMerchandisingAction(input: {
     photosBase64,
     signatureBase64,
     shelfMetrics: input.shelfMetrics,
+    aiRecommendations: input.aiRecommendations,
     attemptCount: 0,
     nextRetryAtMs: nowMs,
     lastError: null,

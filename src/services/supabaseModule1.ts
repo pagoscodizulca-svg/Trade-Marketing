@@ -13,7 +13,11 @@ import type {
 } from '../types/attendanceEvidences';
 import type { CronogramaDegustacionRecord } from '../types/degustacionesPipeline';
 import { calculateProductionSupplies } from '../utils/productionSuppliesCalculator';
-import { resolveQuantityUnitFromInsumos } from '../utils/productQuantityUnit';
+import {
+  extractUnitFromObservations,
+  formatQuantityUnitShort,
+  resolveQuantityUnitFromInsumos,
+} from '../utils/productQuantityUnit';
 import { formatToDdMmYyyy } from '../utils/excelDateNormalizer';
 import { FEATURE_FLAGS } from '../config/featureFlags';
 import {
@@ -422,13 +426,29 @@ export interface MerchandisingRecord {
   matchedCheckinIds?: string[];
   metrics?: {
     totalFacings?: number;
+    ourFacings?: number;
     codizulcaFacings?: number;
     competitorFacings?: number;
     shareOfShelfPercent?: number;
     outOfStockDetected?: boolean;
     outOfStockProducts?: string[];
     planogramCompliance?: number;
+    popDetected?: boolean;
     popInstalled?: string[];
+    estimatedOurSqMeters?: number;
+    estimatedCompetitorSqMeters?: number;
+    estimatedTotalShelfSqMeters?: number;
+    estimatedLinearMeters?: number;
+    gondolaWidthMeters?: number;
+    shelfLevelsVisible?: number;
+    shelfPosition?: 'OJOS' | 'MANOS' | 'SUELO' | 'MIXTO';
+    competitiveStatus?: 'LIDER' | 'COMPETITIVO' | 'EN_DESVENTAJA' | 'CRITICO';
+    positioningScore?: number;
+    detectedOwnBrands?: string[];
+    detectedCompetitorBrands?: string[];
+    calibrationBasis?: string;
+    aiAssisted?: boolean;
+    aiConfidence?: 'alta' | 'media' | 'baja';
   };
   alerts?: string[];
   aiRecommendations?: {
@@ -2811,11 +2831,13 @@ export async function fetchAllModule1FromSupabase(
 
     const productName = String(inv.product || 'Producto Codizulca').trim();
     const prodLower = productName.toLowerCase();
-    const unit =
-      /\b(kg|1kg|x\s*kg)\b/i.test(prodLower) &&
-      !prodLower.includes('paquete') &&
-      !prodLower.includes('pieza') &&
-      !prodLower.includes('unidad')
+    const parsedNoteUnit = extractUnitFromObservations(inv.comments);
+    const unit = parsedNoteUnit.unit
+      ? formatQuantityUnitShort(parsedNoteUnit.unit)
+      : /\b(kg|1kg|x\s*kg)\b/i.test(prodLower) &&
+          !prodLower.includes('paquete') &&
+          !prodLower.includes('pieza') &&
+          !prodLower.includes('unidad')
         ? 'Kg'
         : 'Unid/Kg';
 
@@ -3176,7 +3198,16 @@ export async function fetchAllModule1FromSupabase(
         photoStoragePaths,
         region: m.sucursal || m.region || activeMerchMember?.region || null,
         matchedCheckinIds: [],
-        metrics: c.metrics && typeof c.metrics === 'object' ? c.metrics : undefined,
+        metrics:
+          c.metrics && typeof c.metrics === 'object'
+            ? {
+                ...c.metrics,
+                codizulcaFacings:
+                  c.metrics.codizulcaFacings ?? c.metrics.ourFacings,
+                ourFacings:
+                  c.metrics.ourFacings ?? c.metrics.codizulcaFacings,
+              }
+            : undefined,
         alerts: Array.isArray(c.alerts) ? c.alerts.map(String) : undefined,
         aiRecommendations:
           c.aiRecommendations && typeof c.aiRecommendations === 'object' ? c.aiRecommendations : undefined,
