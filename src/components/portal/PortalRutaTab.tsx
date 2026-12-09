@@ -70,17 +70,22 @@ export const PortalRutaTab: React.FC<PortalRutaTabProps> = ({
   const [selectedRoute, setSelectedRoute] = useState<RutaPromotoraRecord | null>(null);
   const [isUpdatingSamples, setIsUpdatingSamples] = useState(false);
 
+  const safeRoutes = useMemo(
+    () => (Array.isArray(routes) ? routes.filter((r): r is RutaPromotoraRecord => Boolean(r && typeof r === 'object' && r.id)) : []),
+    [routes]
+  );
+
   const kpis = useMemo(() => {
-    const total = routes.length;
-    const prog = routes.filter((r) => r.estado_ruta === 'ASIGNADA').length;
-    const enCurso = routes.filter((r) => r.estado_ruta === 'EN_CURSO').length;
-    const listas = routes.filter((r) => r.estado_ruta === 'COMPLETADA').length;
+    const total = safeRoutes.length;
+    const prog = safeRoutes.filter((r) => r.estado_ruta === 'ASIGNADA').length;
+    const enCurso = safeRoutes.filter((r) => r.estado_ruta === 'EN_CURSO').length;
+    const listas = safeRoutes.filter((r) => r.estado_ruta === 'COMPLETADA').length;
     return { total, prog, enCurso, listas };
-  }, [routes]);
+  }, [safeRoutes]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return routes.filter((r) => {
+    return safeRoutes.filter((r) => {
       if (statusFilter !== 'all') {
         if (r.estado_ruta !== statusFilter) return false;
       } else if (viewMode === 'actual') {
@@ -98,19 +103,20 @@ export const PortalRutaTab: React.FC<PortalRutaTabProps> = ({
         String(r.fecha || '').toLowerCase().includes(q)
       );
     });
-  }, [routes, searchQuery, statusFilter, viewMode]);
+  }, [safeRoutes, searchQuery, statusFilter, viewMode]);
 
-  const getDelivered = (r: RutaPromotoraRecord): number =>
-    Number((r as RutaPromotoraRecord & { muestras_entregadas?: number }).muestras_entregadas ?? 0);
-  const getTarget = (r: RutaPromotoraRecord): number =>
-    Math.max(
-      1,
-      Number(
-        (r as RutaPromotoraRecord & { meta_muestras?: number }).meta_muestras ??
-          r.personas_estimadas ??
-          150
-      )
+  const getDelivered = (r: RutaPromotoraRecord): number => {
+    const n = Number((r as RutaPromotoraRecord & { muestras_entregadas?: number }).muestras_entregadas ?? 0);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
+  const getTarget = (r: RutaPromotoraRecord): number => {
+    const n = Number(
+      (r as RutaPromotoraRecord & { meta_muestras?: number }).meta_muestras ??
+        r.personas_estimadas ??
+        150
     );
+    return Number.isFinite(n) && n >= 1 ? n : 150;
+  };
 
   const handleAddSamples = async (ruta: RutaPromotoraRecord, delta: number) => {
     if (isUpdatingSamples) return;

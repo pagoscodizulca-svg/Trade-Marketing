@@ -48,16 +48,24 @@ export interface CaracasWeekCycleBounds {
   msUntilNextRollover: number;
 }
 
-const CARACAS_PARTS_FORMATTER = new Intl.DateTimeFormat('en-CA', {
-  timeZone: OFFICIAL_CARACAS_TIMEZONE,
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-});
+const CARACAS_UTC_OFFSET_MS = -4 * 60 * 60 * 1000;
+
+const CARACAS_PARTS_FORMATTER: Intl.DateTimeFormat | null = (() => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: OFFICIAL_CARACAS_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    return null;
+  }
+})();
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -65,6 +73,31 @@ function pad2(n: number): string {
 
 function pad3(n: number): string {
   return String(n).padStart(3, '0');
+}
+
+/**
+ * Respaldo determinístico UTC-4 (Venezuela no aplica horario de verano) para Android WebView
+ * antiguos sin datos ICU completos de `America/Caracas` o sin soporte para `hourCycle: 'h23'`.
+ */
+export function extractCaracasWallClockPartsUtc4Fallback(dt: Date): CaracasWallClockParts {
+  const shifted = new Date(dt.getTime() + CARACAS_UTC_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  const second = shifted.getUTCSeconds();
+  const millisecond = dt.getUTCMilliseconds();
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    millisecond,
+    ymd: `${year}-${pad2(month)}-${pad2(day)}`,
+  };
 }
 
 function formatUtcAnchorToYmd(utcAnchor: Date): string {
@@ -112,7 +145,15 @@ export function extractCaracasWallClockParts(
   instant: Date | number | string = new Date()
 ): CaracasWallClockParts {
   const dt = toInstantDate(instant);
-  const parts = CARACAS_PARTS_FORMATTER.formatToParts(dt);
+  if (!CARACAS_PARTS_FORMATTER) {
+    return extractCaracasWallClockPartsUtc4Fallback(dt);
+  }
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = CARACAS_PARTS_FORMATTER.formatToParts(dt);
+  } catch {
+    return extractCaracasWallClockPartsUtc4Fallback(dt);
+  }
 
   let year = 1970;
   let month = 1;

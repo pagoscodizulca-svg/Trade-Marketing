@@ -51,8 +51,18 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
   onNotify,
   onActionQueuedOffline,
 }) => {
+  const safeClients = useMemo(
+    () => (Array.isArray(clients) ? clients.filter((c) => c && typeof c.nombre === 'string') : []),
+    [clients]
+  );
+  const safeProducts = useMemo(
+    () => (Array.isArray(products) ? products.filter((p) => p && typeof p.nombre === 'string') : []),
+    [products]
+  );
+  const safeActiveStore = String(activeStore ?? '');
+
   const [selectedZona, setSelectedZona] = useState<string>(context.direccion || context.region);
-  const [productName, setProductName] = useState<string>(products[0]?.nombre || '');
+  const [productName, setProductName] = useState<string>(safeProducts[0]?.nombre || '');
   const [quantityUnit, setQuantityUnit] = useState<PortalExecutionUnit>('UNIDAD');
   const [initialStockInput, setInitialStockInput] = useState<string>('');
   const [salesInput, setSalesInput] = useState<string>('0');
@@ -69,16 +79,18 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
 
   useEffect(() => {
-    if (!productName && products.length > 0) {
-      setProductName(products[0].nombre);
+    if (!productName && safeProducts.length > 0) {
+      setProductName(safeProducts[0].nombre);
     }
-  }, [productName, products]);
+  }, [productName, safeProducts]);
 
   const loadHistory = useCallback(async () => {
     setIsLoadingHistory(true);
     try {
       const rows = await fetchPortalInventoryLogs(context);
-      setHistory(rows);
+      setHistory(Array.isArray(rows) ? rows : []);
+    } catch {
+      // Silenciar error transitorio al cargar historial sin romper la vista
     } finally {
       setIsLoadingHistory(false);
     }
@@ -88,9 +100,9 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
     void loadHistory();
   }, [loadHistory]);
 
-  const initialStock = Number(initialStockInput.replace(',', '.')) || 0;
-  const salesGenerated = Number(salesInput.replace(',', '.')) || 0;
-  const tastingsGiven = Number(tastingsInput.replace(',', '.')) || 0;
+  const initialStock = Number(String(initialStockInput ?? '').replace(',', '.')) || 0;
+  const salesGenerated = Number(String(salesInput ?? '').replace(',', '.')) || 0;
+  const tastingsGiven = Number(String(tastingsInput ?? '').replace(',', '.')) || 0;
   const totalOut = Number((salesGenerated + tastingsGiven).toFixed(2));
   const rawFinal = Number((initialStock - totalOut).toFixed(2));
   const finalStock = Math.max(0, rawFinal);
@@ -100,15 +112,15 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
 
   const delimitedMakroClients = useMemo(
     () =>
-      clients.filter((c) => {
+      safeClients.filter((c) => {
         const up = String(c.nombre || '').trim().toUpperCase();
         return up.startsWith('MAKRO ') && up.length > 6;
       }),
-    [clients]
+    [safeClients]
   );
 
   const isAmbiguousGenericMakro =
-    activeStore.trim().toUpperCase() === 'MAKRO' && delimitedMakroClients.length > 0;
+    safeActiveStore.trim().toUpperCase() === 'MAKRO' && delimitedMakroClients.length > 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -30,7 +30,10 @@ interface ReloadGuardRecord {
 const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /failed to fetch dynamically imported module/i,
   /importing a module script failed/i,
+  /failed to load module script/i,
   /error loading dynamically imported module/i,
+  /dynamically imported module/i,
+  /expected a javascript(?:-or-wasm)? module script/i,
   /chunkloaderror/i,
   /loading chunk [\w-]+ failed/i,
   /loading css chunk [\w-]+ failed/i,
@@ -70,6 +73,14 @@ export function isValidProductionBuildId(value: unknown): value is string {
 }
 
 export function isChunkLoadErrorMessage(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === 'object' &&
+    'isChunkLoadError' in error &&
+    (error as { isChunkLoadError?: unknown }).isChunkLoadError === true
+  ) {
+    return true;
+  }
   const text =
     typeof error === 'string'
       ? error
@@ -289,8 +300,16 @@ export async function performCleanVersionReload(
     return true;
   } finally {
     // En tests (donde `reload` es un stub síncrono) liberar el candado para siguientes pruebas.
+    // En navegador real, liberar tras 5s por si un WebView móvil cancela/bloquea `location.reload()`.
     if (options.reload) {
       reloadInFlight = false;
+    } else {
+      const unlockTimer = setTimeout(() => {
+        reloadInFlight = false;
+      }, 5000);
+      if (typeof (unlockTimer as { unref?: () => void }).unref === 'function') {
+        (unlockTimer as { unref: () => void }).unref();
+      }
     }
   }
 }

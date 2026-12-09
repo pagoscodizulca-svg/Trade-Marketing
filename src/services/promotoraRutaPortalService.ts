@@ -26,9 +26,10 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 export function sortAndDeduplicateRutas(rows: RutaPromotoraRecord[]): RutaPromotoraRecord[] {
   const byId = new Map<string, RutaPromotoraRecord>();
   const seenCronograma = new Set<string>();
+  const safeRows = Array.isArray(rows) ? rows : [];
 
-  for (const row of rows) {
-    if (!row || !row.id || row.estado_ruta === 'CANCELADA') continue;
+  for (const row of safeRows) {
+    if (!row || typeof row !== 'object' || !row.id || row.estado_ruta === 'CANCELADA') continue;
     if (row.cronograma_id && seenCronograma.has(row.cronograma_id) && !byId.has(row.id)) {
       // Si la misma degustación se recreó con nuevo ID tras reasignación, prevalece la más reciente
       for (const [existingKey, existingRow] of byId.entries()) {
@@ -40,16 +41,28 @@ export function sortAndDeduplicateRutas(rows: RutaPromotoraRecord[]): RutaPromot
     if (row.cronograma_id) {
       seenCronograma.add(row.cronograma_id);
     }
+    const safeProductos = Array.isArray(row.productos)
+      ? row.productos.map((p) => String(p ?? '').trim()).filter(Boolean)
+      : [String(row.producto_resumen ?? '').trim()].filter(Boolean);
     byId.set(row.id, {
       ...row,
-      productos: Array.isArray(row.productos) ? row.productos : [row.producto_resumen].filter(Boolean),
+      fecha: String(row.fecha ?? ''),
+      hora_inicio: String(row.hora_inicio ?? ''),
+      cliente_nombre: String(row.cliente_nombre ?? ''),
+      turno: row.turno ?? 'Mañana',
+      producto_resumen: String(row.producto_resumen ?? ''),
+      productos: safeProductos,
     });
   }
 
   return Array.from(byId.values()).sort((a, b) => {
-    if (a.fecha !== b.fecha) return a.fecha.localeCompare(b.fecha);
-    if (a.hora_inicio !== b.hora_inicio) return a.hora_inicio.localeCompare(b.hora_inicio);
-    return a.cliente_nombre.localeCompare(b.cliente_nombre, 'es');
+    const fechaA = String(a.fecha ?? '');
+    const fechaB = String(b.fecha ?? '');
+    if (fechaA !== fechaB) return fechaA.localeCompare(fechaB);
+    const horaA = String(a.hora_inicio ?? '');
+    const horaB = String(b.hora_inicio ?? '');
+    if (horaA !== horaB) return horaA.localeCompare(horaB);
+    return String(a.cliente_nombre ?? '').localeCompare(String(b.cliente_nombre ?? ''), 'es');
   });
 }
 

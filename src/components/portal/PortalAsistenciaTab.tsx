@@ -99,7 +99,15 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
   });
   const [isSyncing, setIsSyncing] = useState(false);
 
-  const effectiveProfile = todayState.jornada?.perfil_aplicado || context.perfilAsistencia;
+  const safeClients = useMemo(
+    () => (Array.isArray(clients) ? clients.filter((c) => c && typeof c.nombre === 'string') : []),
+    [clients]
+  );
+  const safeActiveStore = String(activeStore ?? '');
+
+  const rawEffectiveProfile = todayState.jornada?.perfil_aplicado || context.perfilAsistencia;
+  const effectiveProfile =
+    String(rawEffectiveProfile ?? '').trim().toUpperCase() === 'EVENTUAL' ? 'EVENTUAL' : 'FIJA';
   const allowedSlots = useMemo<readonly SlotFotoAsistencia[]>(
     () => (effectiveProfile === 'EVENTUAL' ? SLOTS_FOTO_EVENTUAL : SLOTS_FOTO_FIJA),
     [effectiveProfile]
@@ -107,20 +115,29 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
 
   const [selectedSlot, setSelectedSlot] = useState<SlotFotoAsistencia>(() => {
     const defaultSlots: readonly SlotFotoAsistencia[] =
-      context.perfilAsistencia === 'EVENTUAL' ? SLOTS_FOTO_EVENTUAL : SLOTS_FOTO_FIJA;
+      String(context.perfilAsistencia ?? '').trim().toUpperCase() === 'EVENTUAL'
+        ? SLOTS_FOTO_EVENTUAL
+        : SLOTS_FOTO_FIJA;
     if (initialDraft?.selectedSlot && defaultSlots.includes(initialDraft.selectedSlot)) {
       return initialDraft.selectedSlot;
     }
     return defaultSlots[0];
   });
 
+  // Mantener `selectedSlot` sincronizado si el perfil pasa de fallback FIJA a EVENTUAL tras hidratar
+  useEffect(() => {
+    if (!allowedSlots.includes(selectedSlot)) {
+      setSelectedSlot(allowedSlots[0]);
+    }
+  }, [allowedSlots, selectedSlot]);
+
   // Rehidratar tienda desde borrador si Android Chrome recargó al volver de Cámara Nativa
   useEffect(() => {
-    if (initialDraft?.activeStore && !activeStore.trim()) {
+    if (initialDraft?.activeStore && !safeActiveStore.trim()) {
       savePortalActiveStore(initialDraft.activeStore);
       onActiveStoreChange(initialDraft.activeStore);
     }
-  }, [activeStore, initialDraft, onActiveStoreChange]);
+  }, [safeActiveStore, initialDraft, onActiveStoreChange]);
 
   const persistDraftSnapshot = useCallback(
     (
@@ -131,13 +148,13 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
       }>
     ) => {
       savePortalAsistenciaDraft({
-        activeStore: overrides?.activeStore ?? activeStore,
+        activeStore: overrides?.activeStore ?? safeActiveStore,
         selectedZona: overrides?.selectedZona ?? selectedZona,
         selectedSlot: overrides?.selectedSlot ?? selectedSlot,
         promotoraId: context.promotoraId,
       });
     },
-    [activeStore, context.promotoraId, selectedSlot, selectedZona]
+    [safeActiveStore, context.promotoraId, selectedSlot, selectedZona]
   );
 
   // Reloj VE en vivo
@@ -148,10 +165,10 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
   }, []);
 
   const selectedClientMeta = useMemo(() => {
-    const clean = activeStore.trim().toLowerCase();
+    const clean = safeActiveStore.trim().toLowerCase();
     if (!clean) return null;
-    return clients.find((c) => c.nombre.trim().toLowerCase() === clean) ?? null;
-  }, [clients, activeStore]);
+    return safeClients.find((c) => String(c.nombre ?? '').trim().toLowerCase() === clean) ?? null;
+  }, [safeClients, safeActiveStore]);
 
   // Motor de ubicación directa en cascada (3 capas + caché <60s + auto-recuperación iOS/Android)
   const {
@@ -666,7 +683,9 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
           <div className="p-3 bg-[#171717] rounded-xl border border-neutral-800 text-xs text-left space-y-1 font-mono">
             <p className="text-white">
               <strong>Hito:</strong>{' '}
-              <span className="text-red-400">{SLOT_FOTO_CATALOG[savedSummary.slot].cardTitle}</span>
+              <span className="text-red-400">
+                {(SLOT_FOTO_CATALOG[savedSummary.slot] ?? SLOT_FOTO_CATALOG.JORNADA_INGRESO).cardTitle}
+              </span>
             </p>
             <p className="text-neutral-300">
               <strong>Comercio:</strong> {savedSummary.store}
@@ -751,7 +770,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
 
             <div className="grid grid-cols-2 gap-1.5">
               {allowedSlots.map((slot) => {
-                const meta = SLOT_FOTO_CATALOG[slot];
+                const meta = SLOT_FOTO_CATALOG[slot] ?? SLOT_FOTO_CATALOG.JORNADA_INGRESO;
                 const ev = todayState.evidencias.find((e) => e.slot_foto === slot);
                 const isSelected = selectedSlot === slot;
                 const thumbUrl = ev ? todayState.signedUrlsByEvidenceId[ev.id] : null;
@@ -798,10 +817,13 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
           {/* 1. Selector de Hito */}
           <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-2.5 shadow-xl">
             <span className="text-[10px] font-bold uppercase tracking-wider text-red-400 block">
-              1. Hito Fotográfico Activo ({SLOT_FOTO_CATALOG[selectedSlot].cardTitle}):
+              1. Hito Fotográfico Activo (
+              {(SLOT_FOTO_CATALOG[selectedSlot] ?? SLOT_FOTO_CATALOG.JORNADA_INGRESO).cardTitle}):
             </span>
             <div className="grid grid-cols-2 gap-2">
-              {allowedSlots.map((slot) => (
+              {allowedSlots.map((slot) => {
+                const slotMeta = SLOT_FOTO_CATALOG[slot] ?? SLOT_FOTO_CATALOG.JORNADA_INGRESO;
+                return (
                 <button
                   key={slot}
                   type="button"
@@ -816,9 +838,10 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
                   }`}
                 >
                   <Clock className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{SLOT_FOTO_CATALOG[slot].shortBadge}</span>
+                  <span className="truncate">{slotMeta.shortBadge}</span>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </div>
 

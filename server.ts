@@ -65,6 +65,7 @@ import { defaultPriceOcrHandlers } from './src/server/priceOcrHandler';
 import { defaultShelfScanHandlers } from './src/server/shelfScanHandler';
 import { defaultPriceAlertsHandlers } from './src/server/priceAlertsHandler';
 import { defaultGeoFallbackHandler } from './src/server/geoFallbackHandler';
+import { defaultClientErrorTelemetryHandler } from './src/server/clientErrorTelemetryHandler';
 import {
   createGracefulShutdownController,
   registerProcessShutdownHandlers,
@@ -916,6 +917,38 @@ export function registerGeoFallbackRoutes(
 }
 
 registerGeoFallbackRoutes(app);
+
+// ============================================================================
+// 1.P. TELEMETRÍA SIN PII DE ERRORBOUNDARY (CORRELACIÓN DE CÓDIGOS `ERR-*`)
+//      Permite diagnosticar incidentes móviles en logs de Render sin exponer stacks ni PII.
+// ============================================================================
+const clientErrorTelemetryRateLimiter = createRateLimiter({
+  name: 'client-error-telemetry',
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 30,
+});
+
+export interface ClientErrorTelemetryRouteDeps {
+  rateLimiter: express.RequestHandler;
+  handler: express.RequestHandler;
+}
+
+export function registerClientErrorTelemetryRoutes(
+  targetApp: express.Express,
+  deps: ClientErrorTelemetryRouteDeps = {
+    rateLimiter: clientErrorTelemetryRateLimiter,
+    handler: defaultClientErrorTelemetryHandler,
+  }
+): void {
+  targetApp.post(
+    '/api/client-errors',
+    deps.rateLimiter,
+    express.json({ limit: '8kb' }),
+    deps.handler
+  );
+}
+
+registerClientErrorTelemetryRoutes(app);
 
 // ============================================================================
 // 2. API 404 + MANEJO DE ERRORES

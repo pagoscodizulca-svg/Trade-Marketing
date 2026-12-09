@@ -143,31 +143,36 @@ export function usePromotoraRutaRealtime({
         const todayYmd = getCaracasTodayYmd();
 
         if (payload.eventType === 'INSERT') {
-          const incoming = payload.new as RutaPromotoraRecord;
-          if (!ownsPromotoraRow(incoming)) {
+          const incoming = payload.new as RutaPromotoraRecord | null | undefined;
+          if (!incoming || !incoming.id || !ownsPromotoraRow(incoming)) {
             return;
           }
           if (incoming.estado_ruta === 'CANCELADA') return;
-          if (profile.appRole === 'promotora' && incoming.fecha < todayYmd) return;
+          const incomingFecha = String(incoming.fecha ?? '');
+          if (profile.appRole === 'promotora' && incomingFecha && incomingFecha < todayYmd) return;
 
           setRoutes((prev) => sortAndDeduplicateRutas([...prev, incoming]));
           setLastSyncedAt(new Date().toISOString());
           onLiveBannerRef.current?.(
-            `Nueva degustación autorizada: ${incoming.cliente_nombre} (${incoming.fecha} · ${incoming.turno})`
+            `Nueva degustación autorizada: ${incoming.cliente_nombre || 'PDV'} (${incomingFecha || todayYmd} · ${incoming.turno || 'Turno'})`
           );
           return;
         }
 
         if (payload.eventType === 'UPDATE') {
-          const updated = payload.new as RutaPromotoraRecord;
+          const updated = payload.new as RutaPromotoraRecord | null | undefined;
+          if (!updated || !updated.id) return;
           const noLongerMine = !ownsPromotoraRow(updated);
+          const updatedFecha = String(updated.fecha ?? '');
           const expiredForPromotora =
-            profile.appRole === 'promotora' && Boolean(updated.fecha) && updated.fecha < todayYmd;
+            profile.appRole === 'promotora' && Boolean(updatedFecha) && updatedFecha < todayYmd;
 
           if (updated.estado_ruta === 'CANCELADA' || noLongerMine || expiredForPromotora) {
             setRoutes((prev) =>
               prev.filter(
-                (r) => r.id !== updated.id && r.cronograma_id !== updated.cronograma_id
+                (r) =>
+                  r.id !== updated.id &&
+                  (!updated.cronograma_id || r.cronograma_id !== updated.cronograma_id)
               )
             );
             setLastSyncedAt(new Date().toISOString());

@@ -48,17 +48,24 @@ export const PortalStoreSelector: React.FC<PortalStoreSelectorProps> = ({
     };
   }, [isDropdownOpen]);
 
+  const safeClients = useMemo(
+    () => (Array.isArray(clients) ? clients.filter((c) => c && typeof c === 'object') : []),
+    [clients]
+  );
+
   const filteredClients = useMemo(() => {
     const qNorm = normalizeSearchText(search);
-    if (!qNorm) return clients.slice(0, 60);
+    if (!qNorm) return safeClients.slice(0, 60);
     const tokens = qNorm.split(' ').filter(Boolean);
-    return clients
+    return safeClients
       .filter((c) => {
-        const hay = normalizeSearchText(`${c.nombre} ${c.codigo} ${c.zona} ${c.region}`);
+        const hay = normalizeSearchText(
+          `${c.nombre ?? ''} ${c.codigo ?? ''} ${c.zona ?? ''} ${c.region ?? ''}`
+        );
         return tokens.every((tok) => hay.includes(tok));
       })
       .slice(0, 60);
-  }, [clients, search]);
+  }, [safeClients, search]);
 
   const handleSelect = (client: PortalClientOption) => {
     savePortalActiveStore(client.nombre);
@@ -199,7 +206,7 @@ export const PortalStoreSelector: React.FC<PortalStoreSelectorProps> = ({
               ) : (
                 filteredClients.map((client) => {
                   const isSelected =
-                    client.nombre.toLowerCase() === String(value || '').toLowerCase();
+                    String(client?.nombre ?? '').toLowerCase() === String(value || '').toLowerCase();
                   return (
                     <button
                       key={client.id}
@@ -248,8 +255,11 @@ export function filterPortalProductsSmart(
   products: readonly PortalProductOption[],
   rawQuery: string
 ): PortalProductOption[] {
+  const safeProducts = Array.isArray(products)
+    ? products.filter((p) => p && typeof p === 'object')
+    : [];
   const qNorm = normalizeSearchText(rawQuery);
-  if (!qNorm) return [...products];
+  if (!qNorm) return [...safeProducts];
 
   const tokens = qNorm.split(' ').filter(Boolean);
   const qCompact = qNorm.replace(/[^a-z0-9]+/g, '');
@@ -257,12 +267,12 @@ export function filterPortalProductsSmart(
 
   const scored: Array<{ prod: PortalProductOption; score: number }> = [];
 
-  for (const prod of products) {
-    const normName = normalizeSearchText(prod.nombre);
-    const normCode = normalizeSearchText(prod.codigo);
+  for (const prod of safeProducts) {
+    const normName = normalizeSearchText(prod.nombre ?? '');
+    const normCode = normalizeSearchText(prod.codigo ?? '');
     const unpaddedCode = normCode.replace(/^0+/, '');
     const normFull = normalizeSearchText(
-      `${prod.nombre} ${prod.codigo} ${unpaddedCode} ${prod.categoria} ${prod.presentacion}`
+      `${prod.nombre ?? ''} ${prod.codigo ?? ''} ${unpaddedCode} ${prod.categoria ?? ''} ${prod.presentacion ?? ''}`
     );
     const compactFull = normFull.replace(/[^a-z0-9]+/g, '');
 
@@ -294,7 +304,11 @@ export function filterPortalProductsSmart(
     scored.push({ prod, score });
   }
 
-  scored.sort((a, b) => a.score - b.score || a.prod.nombre.localeCompare(b.prod.nombre, 'es'));
+  scored.sort(
+    (a, b) =>
+      a.score - b.score ||
+      String(a.prod?.nombre ?? '').localeCompare(String(b.prod?.nombre ?? ''), 'es')
+  );
   return scored.map((s) => s.prod);
 }
 
@@ -477,7 +491,8 @@ export const PortalProductSelector: React.FC<PortalProductSelectorProps> = ({
           ) : (
             <>
               {visibleProducts.map((prod, idx) => {
-                const isSelected = prod.nombre.toLowerCase() === String(value || '').toLowerCase();
+                const isSelected =
+                  String(prod?.nombre ?? '').toLowerCase() === String(value || '').toLowerCase();
                 const isHighlighted = idx === highlightedIdx;
                 return (
                   <button

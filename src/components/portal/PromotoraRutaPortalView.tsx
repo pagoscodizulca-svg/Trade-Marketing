@@ -129,9 +129,20 @@ import { PortalPreciosTab } from './PortalPreciosTab';
 import { PortalMerchandisingTab } from './PortalMerchandisingTab';
 import { PortalPerfilTab } from './PortalPerfilTab';
 import { PublicTokenPdvView } from './PublicTokenPdvView';
+import { ErrorBoundary } from '../common/ErrorBoundary';
 import { extractPublicPdvTokenFromSearch } from '../../services/publicPdvLinksService';
 
 type DateFilterMode = 'todas' | 'hoy' | 'proximas';
+
+const PORTAL_TAB_LABELS: Record<PortalSubTab, string> = {
+  ruta: 'Ruta',
+  asistencia: 'Asistencia',
+  encuestas: 'Encuestas',
+  precios: 'Precios',
+  inventario: 'Inventario',
+  merchandising: 'Merchandising',
+  perfil: 'Mi Ficha',
+};
 
 export interface PromotoraRutaPortalViewProps {
   /** Perfil verificado inicial opcional para pruebas SSR/QA determinísticas */
@@ -149,7 +160,9 @@ function formatDisplayDate(ymd: string): string {
 function formatSyncTime(iso: string | null): string {
   if (!iso) return 'Pendiente';
   try {
-    return new Date(iso).toLocaleTimeString('es-VE', {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return 'Sincronizado';
+    return dt.toLocaleTimeString('es-VE', {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
@@ -260,27 +273,32 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
 
   // Hidratar ficha real de promotora (`public.promotoras`) + catálogos maestros reales (`Clientes`, `Productos`)
   useEffect(() => {
-    if (!profile) return;
+    if (!profile) {
+      setPortalContext(null);
+      return;
+    }
     let active = true;
     const fallback = buildFallbackPromotoraContext(profile);
-    setPortalContext((prev) => prev || fallback);
+    setPortalContext((prev) => (prev?.authUserId === profile.userId ? prev : fallback));
 
-    void resolvePortalPromotoraContext(profile).then((resolved) => {
-      if (!active) return;
-      setPortalContext(resolved);
-      const regionScope = resolved.isManagerOrAdmin ? 'TODAS' : resolved.region;
-      void Promise.all([
-        fetchPortalClientsCatalog(regionScope),
-        fetchPortalProductsCatalog(),
-      ]).then(([cls, prods]) => {
+    void resolvePortalPromotoraContext(profile)
+      .then((resolved) => {
         if (!active) return;
-        setPortalClients(cls);
-        setPortalProducts(prods);
-        // Jamás autoseleccionar cls[0] alfabéticamente (p. ej. "ABASTO ANAIS VI, C.A.");
-        // la promotora debe elegir explícitamente su PDV real (o conservar uno ya seleccionado).
-        setActiveStore((prev) => prev.trim());
-      });
-    });
+        setPortalContext(resolved);
+        const regionScope = resolved.isManagerOrAdmin ? 'TODAS' : resolved.region;
+        return Promise.all([
+          fetchPortalClientsCatalog(regionScope),
+          fetchPortalProductsCatalog(),
+        ]).then(([cls, prods]) => {
+          if (!active) return;
+          setPortalClients(Array.isArray(cls) ? cls : []);
+          setPortalProducts(Array.isArray(prods) ? prods : []);
+          // Jamás autoseleccionar cls[0] alfabéticamente (p. ej. "ABASTO ANAIS VI, C.A.");
+          // la promotora debe elegir explícitamente su PDV real (o conservar uno ya seleccionado).
+          setActiveStore((prev) => String(prev ?? '').trim());
+        });
+      })
+      .catch(() => undefined);
 
     return () => {
       active = false;
@@ -686,10 +704,16 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     }
   }, [geofenceCatalog, lastSyncedAt, profile, routes, shiftSessionState]);
 
-  const activeRoutesList = useMemo(
-    () => (shiftSessionState ? shiftRoutes : routes.length > 0 ? routes : cachedOfflineRoutes),
-    [cachedOfflineRoutes, routes, shiftRoutes, shiftSessionState]
-  );
+  const activeRoutesList = useMemo(() => {
+    const raw = shiftSessionState
+      ? shiftRoutes
+      : routes.length > 0
+        ? routes
+        : cachedOfflineRoutes;
+    return Array.isArray(raw)
+      ? raw.filter((r): r is RutaPromotoraRecord => Boolean(r && typeof r === 'object' && r.id))
+      : [];
+  }, [cachedOfflineRoutes, routes, shiftRoutes, shiftSessionState]);
 
   const supervisionPromotorasOptions = useMemo(() => {
     if (!isSuperAdminMode) return [];
@@ -710,6 +734,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
 
   const filteredRoutes = useMemo(() => {
     return activeRoutesList.filter((r) => {
+      const rowFecha = String(r.fecha ?? '');
       if (isSuperAdminMode) {
         if (supervisionSucursal !== 'TODAS') {
           const rowSuc = String((r as { sucursal?: unknown }).sucursal || '')
@@ -721,13 +746,13 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
           const rowKey = String(r.promotora_id || r.promotora_email || r.promotora_nombre || '').trim();
           if (rowKey !== supervisionPromotora) return false;
         }
-        if (dateFilter === 'hoy') return r.fecha === todayYmd;
-        if (dateFilter === 'proximas') return r.fecha >= todayYmd;
+        if (dateFilter === 'hoy') return rowFecha === todayYmd;
+        if (dateFilter === 'proximas') return rowFecha >= todayYmd;
         return true;
       }
 
-      if (dateFilter === 'hoy') return r.fecha === todayYmd;
-      return r.fecha >= todayYmd;
+      if (dateFilter === 'hoy') return rowFecha === todayYmd;
+      return rowFecha >= todayYmd;
     });
   }, [
     activeRoutesList,
@@ -797,6 +822,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
       await signOutSupabaseSession();
       await purgePortalOfflineSensitiveData();
       setProfile(null);
+      setPortalContext(null);
       setCachedOfflineRoutes([]);
       setPasswordInput('');
       setShowPassword(false);
@@ -1760,7 +1786,9 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
               }`}
             >
               <UserCheck className="w-3 h-3 text-red-400 shrink-0" />
-              <span className="truncate">{activeDisplayName.split(' ')[0]}</span>
+              <span className="truncate">
+                {String(activeDisplayName || 'Promotora').trim().split(/\s+/)[0] || 'Perfil'}
+              </span>
             </button>
             <button
               type="button"
@@ -1964,7 +1992,17 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
           </section>
         )}
 
-        {/* Renderizado del Módulo Activo */}
+        {/* Renderizado del Módulo Activo aislado con ErrorBoundary por sección */}
+        <ErrorBoundary
+          variant="section"
+          resetKey={activePortalTab}
+          sectionId={`portal-${activePortalTab}`}
+          sectionLabel={PORTAL_TAB_LABELS[activePortalTab] || 'Portal'}
+          onNavigateSafe={
+            activePortalTab !== 'ruta' ? () => handleSelectPortalTab('ruta') : undefined
+          }
+          safeNavLabel="Ir a Ruta"
+        >
         {activePortalTab === 'ruta' && (
           <div className="space-y-3">
             {/* Filtro de horizonte + Reporte rápido de incidencia */}
@@ -2098,6 +2136,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
             onSignOut={() => void handleSignOut()}
           />
         )}
+        </ErrorBoundary>
       </main>
 
       {executionTarget && (

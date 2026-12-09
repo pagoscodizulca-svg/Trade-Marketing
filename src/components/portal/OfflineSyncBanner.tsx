@@ -28,12 +28,20 @@ function formatExpiryVe(iso: string | null | undefined): string {
   if (!iso) return '';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
-  return dt.toLocaleTimeString('es-VE', {
-    timeZone: 'America/Caracas',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  try {
+    return dt.toLocaleTimeString('es-VE', {
+      timeZone: 'America/Caracas',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    const shifted = new Date(dt.getTime() - 4 * 60 * 60 * 1000);
+    const rawH = shifted.getUTCHours();
+    const ampm = rawH >= 12 ? 'p. m.' : 'a. m.';
+    const h12 = rawH % 12 === 0 ? 12 : rawH % 12;
+    return `${String(h12).padStart(2, '0')}:${String(shifted.getUTCMinutes()).padStart(2, '0')} ${ampm}`;
+  }
 }
 
 /**

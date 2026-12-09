@@ -389,22 +389,36 @@ export function getCaracasClockAndPunctuality(dateInput?: Date | string): Portal
   const dt = dateInput ? (dateInput instanceof Date ? dateInput : new Date(dateInput)) : new Date();
   const safeDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
 
-  const formattedTime = safeDt.toLocaleTimeString('es-VE', {
-    timeZone: 'America/Caracas',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
-
-  const formattedDate = safeDt.toLocaleDateString('es-VE', {
-    timeZone: 'America/Caracas',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
-
   const caracasMs = safeDt.getTime() - 4 * 60 * 60 * 1000;
   const cd = new Date(caracasMs);
+
+  let formattedTime: string;
+  try {
+    formattedTime = safeDt.toLocaleTimeString('es-VE', {
+      timeZone: 'America/Caracas',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    const rawH = cd.getUTCHours();
+    const ampm = rawH >= 12 ? 'p. m.' : 'a. m.';
+    const h12 = rawH % 12 === 0 ? 12 : rawH % 12;
+    formattedTime = `${String(h12).padStart(2, '0')}:${String(cd.getUTCMinutes()).padStart(2, '0')} ${ampm}`;
+  }
+
+  let formattedDate: string;
+  try {
+    formattedDate = safeDt.toLocaleDateString('es-VE', {
+      timeZone: 'America/Caracas',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  } catch {
+    formattedDate = `${String(cd.getUTCDate()).padStart(2, '0')}/${String(cd.getUTCMonth() + 1).padStart(2, '0')}/${cd.getUTCFullYear()}`;
+  }
+
   const hourFloat = cd.getUTCHours() + cd.getUTCMinutes() / 60;
 
   let status: 'puntual' | 'tolerancia' | 'retardo' = 'puntual';

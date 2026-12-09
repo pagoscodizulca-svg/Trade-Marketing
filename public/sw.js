@@ -131,14 +131,14 @@ self.addEventListener('fetch', (event) => {
             !url.searchParams.has('t')
           ) {
             const clone = res.clone();
-            const cacheKey = url.pathname === '/portal' ? '/portal' : '/';
+            const cacheKey = url.pathname.startsWith('/portal') ? '/portal' : '/';
             caches.open(SHELL_CACHE).then((cache) => cache.put(cacheKey, clone)).catch(() => undefined);
           }
           return res;
         })
         .catch(async () => {
           const fallback =
-            (await caches.match(url.pathname === '/portal' ? '/portal' : '/')) ||
+            (await caches.match(url.pathname.startsWith('/portal') ? '/portal' : '/')) ||
             (await caches.match('/'));
           return fallback || Response.error();
         })
@@ -167,13 +167,15 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached && !isHtmlResponse(cached)) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok && res.type === 'basic' && !isHtmlResponse(res)) {
-            const clone = res.clone();
-            caches.open(SHELL_CACHE).then((cache) => cache.put(req, clone)).catch(() => undefined);
-          }
-          return res;
-        });
+        return fetch(req)
+          .then((res) => {
+            if (res.ok && res.type === 'basic' && !isHtmlResponse(res)) {
+              const clone = res.clone();
+              caches.open(SHELL_CACHE).then((cache) => cache.put(req, clone)).catch(() => undefined);
+            }
+            return res;
+          })
+          .catch(() => Response.error());
       })
     );
     return;

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { LogOut, ShieldCheck } from 'lucide-react';
 import { RoleGuard } from './components/auth/RoleGuard';
 import { TradeAuthGate } from './components/auth/TradeAuthGate';
@@ -13,39 +13,62 @@ import { DegustacionesRealtimeToastStack } from './components/common/Degustacion
 import type { VerifiedAuthProfile } from './services/authService';
 import { RegionGateSelector } from './components/region/RegionGateSelector';
 import { AnimatedTabContainer } from './components/ui/AnimatedTabContainer';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import { pathForTab, resolveRoute } from './utils/appRouter';
 import { formatCanonicalSucursalBadge } from './utils/regionalSyncClassifier';
 
-const PopAndIncidenciasView = lazy(() =>
-  import('./components/pop/PopAndIncidenciasView').then((m) => ({
-    default: m.PopAndIncidenciasView,
-  }))
+const PopAndIncidenciasView = lazyWithRetry(
+  () =>
+    import('./components/pop/PopAndIncidenciasView').then((m) => ({
+      default: m.PopAndIncidenciasView,
+    })),
+  'PopAndIncidenciasView'
 );
-const ClienteReadOnlyPortalView = lazy(() =>
-  import('./components/cliente/ClienteReadOnlyPortalView').then((m) => ({
-    default: m.ClienteReadOnlyPortalView,
-  }))
+const ClienteReadOnlyPortalView = lazyWithRetry(
+  () =>
+    import('./components/cliente/ClienteReadOnlyPortalView').then((m) => ({
+      default: m.ClienteReadOnlyPortalView,
+    })),
+  'ClienteReadOnlyPortalView'
 );
 
-// Carga diferida por módulo: reduce el bundle inicial (jsPDF y vistas pesadas se descargan bajo demanda)
-const ContraloriaView = lazy(() => import('./components/contraloria/ContraloriaView').then((m) => ({ default: m.ContraloriaView })));
-const ScheduleMatrixView = lazy(() => import('./components/schedule/ScheduleMatrixView').then((m) => ({ default: m.ScheduleMatrixView })));
-const FieldPromotoraView = lazy(() => import('./components/field/FieldPromotoraView').then((m) => ({ default: m.FieldPromotoraView })));
-const ExecutiveDashboard = lazy(() => import('./components/dashboard/ExecutiveDashboard').then((m) => ({ default: m.ExecutiveDashboard })));
-const PromotoraRutaPortalView = lazy(() =>
-  import('./components/portal/PromotoraRutaPortalView').then((m) => ({
-    default: m.PromotoraRutaPortalView,
-  }))
+// Carga diferida por módulo con reintento ante micro-cortes móviles y chunks obsoletos post-despliegue
+const ContraloriaView = lazyWithRetry(
+  () => import('./components/contraloria/ContraloriaView').then((m) => ({ default: m.ContraloriaView })),
+  'ContraloriaView'
 );
-const UserManagementView = lazy(() =>
-  import('./components/users/UserManagementView').then((m) => ({
-    default: m.UserManagementView,
-  }))
+const ScheduleMatrixView = lazyWithRetry(
+  () => import('./components/schedule/ScheduleMatrixView').then((m) => ({ default: m.ScheduleMatrixView })),
+  'ScheduleMatrixView'
 );
-const MasterDataManagementView = lazy(() =>
-  import('./components/masters/MasterDataManagementView').then((m) => ({
-    default: m.MasterDataManagementView,
-  }))
+const FieldPromotoraView = lazyWithRetry(
+  () => import('./components/field/FieldPromotoraView').then((m) => ({ default: m.FieldPromotoraView })),
+  'FieldPromotoraView'
+);
+const ExecutiveDashboard = lazyWithRetry(
+  () => import('./components/dashboard/ExecutiveDashboard').then((m) => ({ default: m.ExecutiveDashboard })),
+  'ExecutiveDashboard'
+);
+const PromotoraRutaPortalView = lazyWithRetry(
+  () =>
+    import('./components/portal/PromotoraRutaPortalView').then((m) => ({
+      default: m.PromotoraRutaPortalView,
+    })),
+  'PromotoraRutaPortalView'
+);
+const UserManagementView = lazyWithRetry(
+  () =>
+    import('./components/users/UserManagementView').then((m) => ({
+      default: m.UserManagementView,
+    })),
+  'UserManagementView'
+);
+const MasterDataManagementView = lazyWithRetry(
+  () =>
+    import('./components/masters/MasterDataManagementView').then((m) => ({
+      default: m.MasterDataManagementView,
+    })),
+  'MasterDataManagementView'
 );
 
 function isPromotoraPortalPath(pathname?: string): boolean {

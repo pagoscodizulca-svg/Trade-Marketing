@@ -894,10 +894,13 @@ export async function enqueuePortalAttendanceAction(input: {
 }
 
 export async function listPendingPortalActions(): Promise<QueuedPortalAction[]> {
+  const sortSafe = (items: QueuedPortalAction[]) =>
+    items
+      .filter((item): item is QueuedPortalAction => Boolean(item && typeof item === 'object' && item.id))
+      .sort((a, b) => String(a.createdAtIso ?? '').localeCompare(String(b.createdAtIso ?? '')));
+
   if (!hasNativeIndexedDb()) {
-    return Array.from(memoryFallbackQueue.values()).sort((a, b) =>
-      a.createdAtIso.localeCompare(b.createdAtIso)
-    );
+    return sortSafe(Array.from(memoryFallbackQueue.values()));
   }
 
   const db = await openPortalQueueDb();
@@ -908,7 +911,7 @@ export async function listPendingPortalActions(): Promise<QueuedPortalAction[]> 
       req.onsuccess = () => resolve((req.result as QueuedPortalAction[]) || []);
       req.onerror = () => reject(req.error ?? new Error('Error leyendo cola offline.'));
     });
-    return rows.sort((a, b) => a.createdAtIso.localeCompare(b.createdAtIso));
+    return sortSafe(Array.isArray(rows) ? rows : []);
   } finally {
     db.close();
   }

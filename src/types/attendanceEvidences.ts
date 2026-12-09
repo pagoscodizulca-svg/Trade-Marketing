@@ -248,14 +248,29 @@ export function sanitizeAttendanceText(raw: unknown, maxLen = 160): string {
     .slice(0, maxLen);
 }
 
+const CARACAS_UTC_OFFSET_MS = -4 * 60 * 60 * 1000;
+
 export function getCaracasTodayYmd(now: Date = new Date()): string {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: VENEZUELA_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  return formatter.format(now);
+  const safeNow = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  try {
+    const formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone: VENEZUELA_TIMEZONE,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const formatted = formatter.format(safeNow);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) {
+      return formatted;
+    }
+  } catch {
+    // Fallback determinístico UTC-4 para WebViews sin ICU completo
+  }
+  const shifted = new Date(safeNow.getTime() + CARACAS_UTC_OFFSET_MS);
+  const yy = String(shifted.getUTCFullYear()).padStart(4, '0');
+  const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
 }
 
 /** Desplaza una fecha calendario YYYY-MM-DD una cantidad entera de días sin deriva horaria. */
@@ -281,13 +296,24 @@ export function formatServerTimestampCaracas(
   if (Number.isNaN(dt.getTime())) {
     return options?.includeSeconds ? '--:--:--' : '--:--';
   }
-  return dt.toLocaleTimeString('es-VE', {
-    timeZone: VENEZUELA_TIMEZONE,
-    hour: '2-digit',
-    minute: '2-digit',
-    ...(options?.includeSeconds ? { second: '2-digit' } : {}),
-    hour12: true,
-  });
+  try {
+    return dt.toLocaleTimeString('es-VE', {
+      timeZone: VENEZUELA_TIMEZONE,
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(options?.includeSeconds ? { second: '2-digit' } : {}),
+      hour12: true,
+    });
+  } catch {
+    const shifted = new Date(dt.getTime() + CARACAS_UTC_OFFSET_MS);
+    const rawHours = shifted.getUTCHours();
+    const ampm = rawHours >= 12 ? 'p. m.' : 'a. m.';
+    const h12 = rawHours % 12 === 0 ? 12 : rawHours % 12;
+    const hh = String(h12).padStart(2, '0');
+    const mm = String(shifted.getUTCMinutes()).padStart(2, '0');
+    const ss = String(shifted.getUTCSeconds()).padStart(2, '0');
+    return options?.includeSeconds ? `${hh}:${mm}:${ss} ${ampm}` : `${hh}:${mm} ${ampm}`;
+  }
 }
 
 export function formatYmdToSlash(ymd: string): string {
@@ -297,18 +323,22 @@ export function formatYmdToSlash(ymd: string): string {
 }
 
 export function formatYmdToLongEs(ymd: string): string {
-  if (!isValidCalendarYmd(ymd)) return ymd;
+  if (!isValidCalendarYmd(ymd)) return String(ymd || '');
   const [y, m, d] = ymd.split('-').map(Number);
   const utcNoon = new Date(Date.UTC(y, m - 1, d, 16, 0, 0));
-  return utcNoon
-    .toLocaleDateString('es-VE', {
-      timeZone: VENEZUELA_TIMEZONE,
-      weekday: 'long',
-      day: '2-digit',
-      month: 'long',
-      year: 'numeric',
-    })
-    .toUpperCase();
+  try {
+    return utcNoon
+      .toLocaleDateString('es-VE', {
+        timeZone: VENEZUELA_TIMEZONE,
+        weekday: 'long',
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      })
+      .toUpperCase();
+  } catch {
+    return formatYmdToSlash(ymd);
+  }
 }
 
 export const PerfilAsistenciaSchema = z.enum(PERFILES_ASISTENCIA);

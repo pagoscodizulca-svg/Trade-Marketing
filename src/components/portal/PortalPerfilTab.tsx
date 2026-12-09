@@ -27,13 +27,16 @@ export const PortalPerfilTab: React.FC<PortalPerfilTabProps> = ({
   onGoToRuta,
   onSignOut,
 }) => {
+  const safeRoutes = Array.isArray(routes)
+    ? routes.filter((r): r is RutaPromotoraRecord => Boolean(r && typeof r === 'object'))
+    : [];
   const activeRoute =
-    routes.find((r) => r.estado_ruta === 'EN_CURSO') ||
-    routes.find((r) => r.estado_ruta === 'ASIGNADA') ||
-    routes[0] ||
+    safeRoutes.find((r) => r.estado_ruta === 'EN_CURSO') ||
+    safeRoutes.find((r) => r.estado_ruta === 'ASIGNADA') ||
+    safeRoutes[0] ||
     null;
 
-  const initials = context.nombre
+  const initials = String(context?.nombre ?? '')
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)

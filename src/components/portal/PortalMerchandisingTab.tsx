@@ -31,6 +31,7 @@ import {
   type PortalPromotoraContext,
 } from '../../services/promotoraCampoService';
 import { scanGondolaShelfWithAi } from '../../services/shelfScanService';
+import { compressAttendancePhotoForMobileUpload } from '../../utils/attendanceImageCompressor';
 import {
   DEFAULT_GONDOLA_WIDTH_METERS,
   SHELF_CATEGORY_PROFILES,
@@ -53,6 +54,49 @@ const SHELF_POSITION_OPTIONS: ReadonlyArray<{ id: ShelfPositionZone; label: stri
   { id: 'SUELO', label: 'Suelo' },
   { id: 'MIXTO', label: 'Mixto' },
 ];
+
+const DIRECT_SAFE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const AUTO_COMPRESS_THRESHOLD_BYTES = 4.5 * 1024 * 1024;
+
+function formatSafeFixed(value: unknown, decimals = 2): string {
+  if (value === null || value === undefined || value === '') return '0.00';
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n.toFixed(decimals) : '0.00';
+}
+
+function getCaracasClock24h(): string {
+  const now = new Date();
+  try {
+    return now.toLocaleTimeString('es-VE', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'America/Caracas',
+    });
+  } catch {
+    const shifted = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+    return `${String(shifted.getUTCHours()).padStart(2, '0')}:${String(shifted.getUTCMinutes()).padStart(2, '0')}`;
+  }
+}
+
+async function normalizeMerchCameraPhotoFile(file: File): Promise<File> {
+  const mime = String(file.type || '').trim().toLowerCase();
+  const needsTranscodeOrCompress =
+    !DIRECT_SAFE_IMAGE_MIMES.has(mime) || file.size > AUTO_COMPRESS_THRESHOLD_BYTES;
+  if (!needsTranscodeOrCompress || typeof document === 'undefined') {
+    return file;
+  }
+  const compressed = await compressAttendancePhotoForMobileUpload(file, {
+    maxLongestSidePx: 1600,
+    quality: 0.82,
+  });
+  const ext = compressed.mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const baseName = String(file.name || 'gondola').replace(/\.[^.]+$/, '');
+  return new File([compressed.blob], `${baseName}.${ext}`, {
+    type: compressed.mimeType,
+    lastModified: Date.now(),
+  });
+}
 
 interface PortalMerchandisingTabProps {
   context: PortalPromotoraContext;
@@ -114,9 +158,20 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
     customActionItems?: string[];
   }>({ assisted: false, confidence: null });
 
-  // Fotos (hasta 6)
+  // Fotos (hasta 6) con registro controlado de ObjectURLs (revoca solo al eliminar o desmontar)
   const [photoFiles, setPhotoFiles] = useState<File[]>([]);
   const [photoPreviews, setPhotoPreviews] = useState<string[]>([]);
+  const activeBlobUrlsRef = useRef<Set<string>>(new Set());
+
+  const safeClients = useMemo(
+    () => (Array.isArray(clients) ? clients.filter((c) => c && typeof c.nombre === 'string') : []),
+    [clients]
+  );
+  const safeProducts = useMemo(
+    () => (Array.isArray(products) ? products.filter((p) => p && typeof p.nombre === 'string') : []),
+    [products]
+  );
+  const safeActiveStore = String(activeStore ?? '');
 
   // Firma táctil Canvas
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -129,13 +184,42 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
+  const createTrackedBlobUrl = useCallback((file: Blob): string => {
+    const url = URL.createObjectURL(file);
+    if (url.startsWith('blob:')) {
+      activeBlobUrlsRef.current.add(url);
+    }
+    return url;
+  }, []);
+
+  const revokeTrackedBlobUrl = useCallback((url: string | undefined) => {
+    if (!url || !url.startsWith('blob:')) return;
+    if (activeBlobUrlsRef.current.has(url)) {
+      activeBlobUrlsRef.current.delete(url);
+    }
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignorar si ya fue revocada por el navegador
+    }
+  }, []);
+
+  const revokeAllTrackedBlobUrls = useCallback(() => {
+    for (const url of Array.from(activeBlobUrlsRef.current)) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignorar
+      }
+    }
+    activeBlobUrlsRef.current.clear();
+  }, []);
+
   useEffect(() => {
     return () => {
-      photoPreviews.forEach((url) => {
-        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
-      });
+      revokeAllTrackedBlobUrls();
     };
-  }, [photoPreviews]);
+  }, [revokeAllTrackedBlobUrls]);
 
   const initSignatureCanvas = useCallback(() => {
     const canvas = canvasRef.current;
@@ -182,7 +266,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
     setHasSignature(false);
   };
 
-  const handleAddPhotos = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAddPhotos = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const incoming = Array.from(e.target.files || []);
     e.target.value = '';
     if (incoming.length === 0) return;
@@ -194,17 +278,20 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
     }
     const validFiles: File[] = [];
     const validUrls: string[] = [];
-    for (const file of incoming.slice(0, remaining)) {
+    for (const rawFile of incoming.slice(0, remaining)) {
       try {
-        validatePortalImageFile(file);
-        validFiles.push(file);
-        validUrls.push(URL.createObjectURL(file));
+        const prepared = await normalizeMerchCameraPhotoFile(rawFile);
+        validatePortalImageFile(prepared);
+        validFiles.push(prepared);
+        validUrls.push(createTrackedBlobUrl(prepared));
       } catch (err) {
         setSubmitError(err instanceof Error ? err.message : 'Imagen no válida.');
       }
     }
-    setPhotoFiles((prev) => [...prev, ...validFiles]);
-    setPhotoPreviews((prev) => [...prev, ...validUrls]);
+    if (validFiles.length > 0) {
+      setPhotoFiles((prev) => [...prev, ...validFiles]);
+      setPhotoPreviews((prev) => [...prev, ...validUrls]);
+    }
   };
 
   const liveShelfDiagnosis = useMemo(
@@ -257,20 +344,21 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
     }
   };
 
-  const handleShelfPhotoCaptureForAi = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleShelfPhotoCaptureForAi = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFile = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!rawFile) return;
     setSubmitError(null);
     setShelfScanError(null);
     setPendingShelfScan(null);
     try {
-      validatePortalImageFile(file);
+      const prepared = await normalizeMerchCameraPhotoFile(rawFile);
+      validatePortalImageFile(prepared);
       if (photoFiles.length < 6) {
-        setPhotoFiles((prev) => [...prev, file]);
-        setPhotoPreviews((prev) => [...prev, URL.createObjectURL(file)]);
+        setPhotoFiles((prev) => [...prev, prepared]);
+        setPhotoPreviews((prev) => [...prev, createTrackedBlobUrl(prepared)]);
       }
-      void runShelfAiScan(file);
+      void runShelfAiScan(prepared);
     } catch (err) {
       setShelfScanError(err instanceof Error ? err.message : 'Foto de góndola inválida.');
     }
@@ -278,27 +366,51 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
 
   const handleApplyShelfAiScan = () => {
     if (!pendingShelfScan) return;
-    setShelfCategory(pendingShelfScan.category_detected);
-    setOurFacings(pendingShelfScan.our_facings);
-    setCompFacings(pendingShelfScan.competitor_facings);
-    setShelfLevelsVisible(pendingShelfScan.shelf_levels_visible);
-    setShelfPosition(pendingShelfScan.shelf_position);
-    setOutOfStockDetected(pendingShelfScan.out_of_stock_detected);
-    setPopDetected(pendingShelfScan.pop_detected);
-    setDetectedOwnBrands(pendingShelfScan.detected_own_brands);
-    setDetectedCompetitorBrands(pendingShelfScan.detected_competitor_brands);
+    const safeCategory =
+      typeof pendingShelfScan.category_detected === 'string' &&
+      pendingShelfScan.category_detected.trim()
+        ? pendingShelfScan.category_detected
+        : shelfCategory;
+    const safeOurFacings = Number.isFinite(pendingShelfScan.our_facings)
+      ? Math.max(0, Math.round(pendingShelfScan.our_facings))
+      : ourFacings;
+    const safeCompFacings = Number.isFinite(pendingShelfScan.competitor_facings)
+      ? Math.max(0, Math.round(pendingShelfScan.competitor_facings))
+      : compFacings;
+    const safeLevels = Number.isFinite(pendingShelfScan.shelf_levels_visible)
+      ? Math.max(1, Math.min(8, Math.round(pendingShelfScan.shelf_levels_visible)))
+      : shelfLevelsVisible;
+    const safeOwnBrands = Array.isArray(pendingShelfScan.detected_own_brands)
+      ? pendingShelfScan.detected_own_brands
+      : [];
+    const safeCompBrands = Array.isArray(pendingShelfScan.detected_competitor_brands)
+      ? pendingShelfScan.detected_competitor_brands
+      : [];
+    const safeActions = Array.isArray(pendingShelfScan.action_items)
+      ? pendingShelfScan.action_items
+      : [];
+
+    setShelfCategory(safeCategory);
+    setOurFacings(safeOurFacings);
+    setCompFacings(safeCompFacings);
+    setShelfLevelsVisible(safeLevels);
+    setShelfPosition(pendingShelfScan.shelf_position || 'MIXTO');
+    setOutOfStockDetected(Boolean(pendingShelfScan.out_of_stock_detected));
+    setPopDetected(Boolean(pendingShelfScan.pop_detected));
+    setDetectedOwnBrands(safeOwnBrands);
+    setDetectedCompetitorBrands(safeCompBrands);
     setShelfAiMeta({
       assisted: true,
-      confidence: pendingShelfScan.confianza,
+      confidence: pendingShelfScan.confianza || 'media',
       customLayoutSuggestion: pendingShelfScan.shelf_layout_suggestion,
-      customActionItems: pendingShelfScan.action_items,
+      customActionItems: safeActions,
     });
     if (!observations.trim() && pendingShelfScan.shelf_layout_suggestion) {
       setObservations(pendingShelfScan.shelf_layout_suggestion);
     }
     setPendingShelfScan(null);
     onNotify(
-      `Escaneo IA aplicado (${pendingShelfScan.estimated_our_sq_meters.toFixed(2)} m² · ${pendingShelfScan.share_of_shelf_percent}% SoS). Revisa y guarda.`
+      `Escaneo IA aplicado (${formatSafeFixed(pendingShelfScan.estimated_our_sq_meters, 2)} m² · ${pendingShelfScan.share_of_shelf_percent ?? 0}% SoS). Revisa y guarda.`
     );
   };
 
@@ -321,7 +433,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
   const handleSubmit = async () => {
     if (isSubmitting || isSubmittingRef.current) return;
     setSubmitError(null);
-    if (!activeStore.trim()) {
+    if (!safeActiveStore.trim()) {
       setSubmitError('Selecciona el Punto de Venta (PDV).');
       return;
     }
@@ -342,17 +454,12 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
         );
       }
 
-      const nowTime = new Date().toLocaleTimeString('es-VE', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-        timeZone: 'America/Caracas',
-      });
+      const nowTime = getCaracasClock24h();
 
       await createPortalMerchandisingReport({
         context,
         mode: subTab,
-        store: activeStore.trim(),
+        store: safeActiveStore.trim(),
         address,
         date: getCaracasTodayYmd(),
         time: nowTime,
@@ -379,7 +486,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
       setSavedSuccess(true);
       onNotify(
         subTab === 'escaneo_gondola'
-          ? `Escaneo de góndola guardado (${liveShelfDiagnosis.metrics.estimatedOurSqMeters?.toFixed(2)} m² · ${shareOfShelfPercent}% SoS)`
+          ? `Escaneo de góndola guardado (${formatSafeFixed(liveShelfDiagnosis.metrics.estimatedOurSqMeters, 2)} m² · ${shareOfShelfPercent}% SoS)`
           : 'Informe de Merchandising sincronizado con Módulo 1 → Merchandising'
       );
     } catch (err) {
@@ -391,16 +498,11 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
               canvasRef.current?.toBlob((b) => resolve(b), 'image/png')
             );
           }
-          const nowTime = new Date().toLocaleTimeString('es-VE', {
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-            timeZone: 'America/Caracas',
-          });
+          const nowTime = getCaracasClock24h();
           await enqueuePortalMerchandisingAction({
             id: clientSubmissionIdRef.current,
             mode: subTab,
-            store: activeStore.trim(),
+            store: safeActiveStore.trim(),
             address,
             date: getCaracasTodayYmd(),
             time: nowTime,
@@ -484,6 +586,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
           <button
             type="button"
             onClick={() => {
+              revokeAllTrackedBlobUrls();
               setPhotoFiles([]);
               setPhotoPreviews([]);
               setObservations('');
@@ -506,12 +609,12 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
         <div className="space-y-3">
           <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
             <PortalStoreSelector
-              value={activeStore}
+              value={safeActiveStore}
               onChange={(store) => {
                 savePortalActiveStore(store);
                 onActiveStoreChange(store);
               }}
-              clients={clients}
+              clients={safeClients}
               label="Punto de Venta (PDV):"
               testIdPrefix="merch-store"
             />
@@ -589,7 +692,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                         accept="image/*"
                         capture="environment"
                         disabled={isScanningShelfAi}
-                        onChange={handleShelfPhotoCaptureForAi}
+                        onChange={(e) => void handleShelfPhotoCaptureForAi(e)}
                         className="hidden"
                       />
                     </label>
@@ -600,7 +703,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                         type="file"
                         accept="image/*"
                         disabled={isScanningShelfAi}
-                        onChange={handleShelfPhotoCaptureForAi}
+                        onChange={(e) => void handleShelfPhotoCaptureForAi(e)}
                         className="hidden"
                       />
                     </label>
@@ -646,28 +749,28 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                       <div>
                         <span className="text-[9px] text-neutral-500 block uppercase">Espacio Propio</span>
                         <strong className="text-sm text-emerald-400">
-                          {pendingShelfScan.estimated_our_sq_meters.toFixed(2)} m²
+                          {formatSafeFixed(pendingShelfScan.estimated_our_sq_meters, 2)} m²
                         </strong>
                         <span className="text-[9px] text-neutral-400 block">
-                          {pendingShelfScan.our_facings} caras
+                          {pendingShelfScan.our_facings ?? 0} caras
                         </span>
                       </div>
                       <div>
                         <span className="text-[9px] text-neutral-500 block uppercase">Competencia</span>
                         <strong className="text-sm text-amber-400">
-                          {pendingShelfScan.estimated_competitor_sq_meters.toFixed(2)} m²
+                          {formatSafeFixed(pendingShelfScan.estimated_competitor_sq_meters, 2)} m²
                         </strong>
                         <span className="text-[9px] text-neutral-400 block">
-                          {pendingShelfScan.competitor_facings} caras
+                          {pendingShelfScan.competitor_facings ?? 0} caras
                         </span>
                       </div>
                       <div>
                         <span className="text-[9px] text-neutral-500 block uppercase">Share of Shelf</span>
                         <strong className="text-sm text-white">
-                          {pendingShelfScan.share_of_shelf_percent}%
+                          {pendingShelfScan.share_of_shelf_percent ?? 0}%
                         </strong>
                         <span className="text-[9px] text-red-300 block">
-                          Score {pendingShelfScan.positioning_score}/100
+                          Score {pendingShelfScan.positioning_score ?? 0}/100
                         </span>
                       </div>
                     </div>
@@ -677,17 +780,18 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                         <span className="text-neutral-400">
                           Posición:{' '}
                           <strong className="text-white">
-                            {formatShelfPositionLabel(pendingShelfScan.shelf_position)}
+                            {formatShelfPositionLabel(pendingShelfScan.shelf_position || 'MIXTO')}
                           </strong>
                         </span>
                         <span className="px-2 py-0.5 rounded bg-red-600/20 border border-red-500/35 text-red-200 font-bold uppercase text-[9px]">
-                          {formatCompetitiveStatusLabel(pendingShelfScan.competitive_status)}
+                          {formatCompetitiveStatusLabel(pendingShelfScan.competitive_status || 'COMPETITIVO')}
                         </span>
                       </div>
                       <p className="text-neutral-200 font-semibold">
                         {pendingShelfScan.shelf_layout_suggestion}
                       </p>
-                      {pendingShelfScan.action_items.length > 0 && (
+                      {Array.isArray(pendingShelfScan.action_items) &&
+                        pendingShelfScan.action_items.length > 0 && (
                         <ul className="list-disc list-inside text-[10px] text-emerald-200 space-y-0.5">
                           {pendingShelfScan.action_items.map((item, idx) => (
                             <li key={idx}>{item}</li>
@@ -828,19 +932,19 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                   <div>
                     <span className="text-[9px] text-neutral-400 block uppercase">Nuestro Espacio</span>
                     <strong className="text-sm text-emerald-400">
-                      {(liveShelfDiagnosis.metrics.estimatedOurSqMeters ?? 0).toFixed(2)} m²
+                      {formatSafeFixed(liveShelfDiagnosis.metrics.estimatedOurSqMeters, 2)} m²
                     </strong>
                   </div>
                   <div>
                     <span className="text-[9px] text-neutral-400 block uppercase">Espacio Comp.</span>
                     <strong className="text-sm text-amber-400">
-                      {(liveShelfDiagnosis.metrics.estimatedCompetitorSqMeters ?? 0).toFixed(2)} m²
+                      {formatSafeFixed(liveShelfDiagnosis.metrics.estimatedCompetitorSqMeters, 2)} m²
                     </strong>
                   </div>
                   <div>
                     <span className="text-[9px] text-neutral-400 block uppercase">Metros Lineales</span>
                     <strong className="text-sm text-white">
-                      {(liveShelfDiagnosis.metrics.estimatedLinearMeters ?? 0).toFixed(2)} m
+                      {formatSafeFixed(liveShelfDiagnosis.metrics.estimatedLinearMeters, 2)} m
                     </strong>
                   </div>
                 </div>
@@ -908,9 +1012,12 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                     {shelfAiMeta.customLayoutSuggestion || liveShelfDiagnosis.shelfLayoutSuggestion}
                   </p>
                   <ul className="space-y-1 text-[10px] text-neutral-300">
-                    {(shelfAiMeta.customActionItems && shelfAiMeta.customActionItems.length > 0
+                    {(Array.isArray(shelfAiMeta.customActionItems) &&
+                    shelfAiMeta.customActionItems.length > 0
                       ? shelfAiMeta.customActionItems
-                      : liveShelfDiagnosis.actionItems
+                      : Array.isArray(liveShelfDiagnosis.actionItems)
+                        ? liveShelfDiagnosis.actionItems
+                        : []
                     ).map((rec, i) => (
                       <li key={i} className="flex items-start gap-1.5">
                         <span className="text-emerald-400 font-bold">•</span>
@@ -958,7 +1065,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                 <PortalProductSelector
                   value={productDetail}
                   onChange={(prod) => setProductDetail(prod)}
-                  products={products}
+                  products={safeProducts}
                   label="Producto / SKU Trabajado:"
                   testIdPrefix="merch-product"
                   placeholder="Buscar producto por nombre o código..."
@@ -1072,7 +1179,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                     type="file"
                     multiple
                     accept="image/*"
-                    onChange={handleAddPhotos}
+                    onChange={(e) => void handleAddPhotos(e)}
                     className="hidden"
                   />
                 </label>
@@ -1090,6 +1197,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        revokeTrackedBlobUrl(url);
                         setPhotoFiles((prev) => prev.filter((_, i) => i !== idx));
                         setPhotoPreviews((prev) => prev.filter((_, i) => i !== idx));
                       }}
@@ -1124,7 +1232,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
           <button
             type="button"
             onClick={() => void handleSubmit()}
-            disabled={isSubmitting || !activeStore.trim()}
+            disabled={isSubmitting || !safeActiveStore.trim()}
             className="w-full py-4 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 disabled:bg-neutral-800 disabled:from-neutral-800 disabled:to-neutral-800 disabled:text-neutral-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer"
           >
             {isSubmitting ? (

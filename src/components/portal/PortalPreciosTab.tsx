@@ -26,6 +26,7 @@ import {
 } from '../../services/promotoraCampoService';
 import { fetchOfficialBcvRate } from '../../services/bcvRateService';
 import { scanShelfPriceTagWithAi } from '../../services/priceOcrService';
+import { compressAttendancePhotoForMobileUpload } from '../../utils/attendanceImageCompressor';
 import {
   computeBimonetaryGap,
   convertAmountBimonetary,
@@ -64,6 +65,34 @@ const CURRENCY_OPTIONS: ReadonlyArray<{ id: PriceCurrency; label: string }> = [
   { id: 'VES', label: 'Bs (VES)' },
 ];
 
+const DIRECT_SAFE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const AUTO_COMPRESS_THRESHOLD_BYTES = 4.5 * 1024 * 1024;
+
+function formatSafeFixed(value: unknown, decimals = 2): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n.toFixed(decimals) : null;
+}
+
+async function normalizePortalCameraPhotoFile(file: File): Promise<File> {
+  const mime = String(file.type || '').trim().toLowerCase();
+  const needsTranscodeOrCompress =
+    !DIRECT_SAFE_IMAGE_MIMES.has(mime) || file.size > AUTO_COMPRESS_THRESHOLD_BYTES;
+  if (!needsTranscodeOrCompress || typeof document === 'undefined') {
+    return file;
+  }
+  const compressed = await compressAttendancePhotoForMobileUpload(file, {
+    maxLongestSidePx: 1600,
+    quality: 0.82,
+  });
+  const ext = compressed.mimeType === 'image/webp' ? 'webp' : 'jpg';
+  const baseName = String(file.name || 'hablador').replace(/\.[^.]+$/, '');
+  return new File([compressed.blob], `${baseName}.${ext}`, {
+    type: compressed.mimeType,
+    lastModified: Date.now(),
+  });
+}
+
 export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
   context,
   clients,
@@ -73,7 +102,17 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
   onNotify,
   onActionQueuedOffline,
 }) => {
-  const [selectedProduct, setSelectedProduct] = useState<string>(products[0]?.nombre || '');
+  const safeClients = useMemo(
+    () => (Array.isArray(clients) ? clients.filter((c) => c && typeof c.nombre === 'string') : []),
+    [clients]
+  );
+  const safeProducts = useMemo(
+    () => (Array.isArray(products) ? products.filter((p) => p && typeof p.nombre === 'string') : []),
+    [products]
+  );
+  const safeActiveStore = String(activeStore ?? '');
+
+  const [selectedProduct, setSelectedProduct] = useState<string>(safeProducts[0]?.nombre || '');
   const [ownPriceInput, setOwnPriceInput] = useState<string>('');
   const [ownCurrency, setOwnCurrency] = useState<PriceCurrency>('USD');
   const [bcvSnapshot, setBcvSnapshot] = useState<BcvRateSnapshot | null>(null);
@@ -103,10 +142,10 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
   }>({ assisted: false, confidence: null });
 
   useEffect(() => {
-    if (!selectedProduct && products.length > 0) {
-      setSelectedProduct(products[0].nombre);
+    if (!selectedProduct && safeProducts.length > 0) {
+      setSelectedProduct(safeProducts[0].nombre);
     }
-  }, [products, selectedProduct]);
+  }, [safeProducts, selectedProduct]);
 
   useEffect(() => {
     let active = true;
@@ -132,15 +171,18 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
     };
   }, [photoPreviewUrl]);
 
-  const activeBcvRate = bcvSnapshot?.tasaUsdVes ?? null;
+  const activeBcvRate =
+    typeof bcvSnapshot?.tasaUsdVes === 'number' && Number.isFinite(bcvSnapshot.tasaUsdVes)
+      ? bcvSnapshot.tasaUsdVes
+      : null;
 
   const selectedClientMeta = useMemo(() => {
-    const clean = activeStore.trim().toLowerCase();
+    const clean = safeActiveStore.trim().toLowerCase();
     if (!clean) return null;
-    return clients.find((c) => c.nombre.trim().toLowerCase() === clean) ?? null;
-  }, [clients, activeStore]);
+    return safeClients.find((c) => String(c.nombre ?? '').trim().toLowerCase() === clean) ?? null;
+  }, [safeClients, safeActiveStore]);
 
-  const ownNumericInput = Number(ownPriceInput.replace(',', '.')) || 0;
+  const ownNumericInput = Number(String(ownPriceInput ?? '').replace(',', '.')) || 0;
   const ownConverted = useMemo(() => {
     try {
       return convertAmountBimonetary({
@@ -160,7 +202,9 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
 
   const hasAnyVesInput =
     (ownCurrency === 'VES' && ownNumericInput > 0) ||
-    competitors.some((c) => c.currency === 'VES' && (Number(c.priceInput.replace(',', '.')) || 0) > 0);
+    competitors.some(
+      (c) => c.currency === 'VES' && (Number(String(c.priceInput ?? '').replace(',', '.')) || 0) > 0
+    );
 
   const addCompetitor = () => {
     if (competitors.length >= 3) return;
@@ -187,22 +231,23 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
     }
   };
 
-  const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFile = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!rawFile) return;
     setSubmitError(null);
     setOcrError(null);
     setPendingOcrResult(null);
     try {
-      validatePortalImageFile(file);
+      const preparedFile = await normalizePortalCameraPhotoFile(rawFile);
+      validatePortalImageFile(preparedFile);
       if (photoPreviewUrl && photoPreviewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(photoPreviewUrl);
       }
-      setPhotoFile(file);
-      setPhotoPreviewUrl(URL.createObjectURL(file));
+      setPhotoFile(preparedFile);
+      setPhotoPreviewUrl(URL.createObjectURL(preparedFile));
       if (autoScanOnPhoto) {
-        void runAiScanForFile(file);
+        void runAiScanForFile(preparedFile);
       }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Foto inválida.');
@@ -216,13 +261,17 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
 
   const ocrAutoFillPlan = useMemo(() => {
     if (!pendingOcrResult) return null;
-    return buildPriceOcrAutoFillPlan({
-      ocrResult: pendingOcrResult,
-      products,
-      knownCompetitorBrands: PORTAL_COMPETITOR_BRANDS,
-      fallbackOwnCurrency: ownCurrency,
-    });
-  }, [pendingOcrResult, products, ownCurrency]);
+    try {
+      return buildPriceOcrAutoFillPlan({
+        ocrResult: pendingOcrResult,
+        products: safeProducts,
+        knownCompetitorBrands: PORTAL_COMPETITOR_BRANDS,
+        fallbackOwnCurrency: ownCurrency,
+      });
+    } catch {
+      return null;
+    }
+  }, [pendingOcrResult, safeProducts, ownCurrency]);
 
   const handleApplyOcrSmartAutoFill = () => {
     if (!pendingOcrResult || !ocrAutoFillPlan || ocrAutoFillPlan.appliedCount === 0) return;
@@ -250,18 +299,23 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
 
   const handleApplyOcrToOwn = () => {
     if (!pendingOcrResult) return;
-    if (pendingOcrResult.monto_detectado !== null) {
+    if (
+      typeof pendingOcrResult.monto_detectado === 'number' &&
+      Number.isFinite(pendingOcrResult.monto_detectado)
+    ) {
       setOwnPriceInput(String(pendingOcrResult.monto_detectado));
     }
     if (pendingOcrResult.moneda_detectada) {
       setOwnCurrency(pendingOcrResult.moneda_detectada);
     }
-    const matched = matchCatalogProductFromOcr(pendingOcrResult, products);
+    const matched = matchCatalogProductFromOcr(pendingOcrResult, safeProducts);
     if (matched) {
       setSelectedProduct(matched.nombre);
     } else if (pendingOcrResult.producto_detectado) {
-      const targetUpper = pendingOcrResult.producto_detectado.toUpperCase();
-      const fallbackMatch = products.find((p) => p.nombre.toUpperCase().includes(targetUpper));
+      const targetUpper = String(pendingOcrResult.producto_detectado).toUpperCase();
+      const fallbackMatch = safeProducts.find((p) =>
+        String(p.nombre ?? '').toUpperCase().includes(targetUpper)
+      );
       if (fallbackMatch) setSelectedProduct(fallbackMatch.nombre);
     }
     setOcrAppliedMeta({ assisted: true, confidence: pendingOcrResult.confianza });
@@ -278,7 +332,8 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
           ...item,
           name: pendingOcrResult.marca_detectada || item.name,
           priceInput:
-            pendingOcrResult.monto_detectado !== null
+            typeof pendingOcrResult.monto_detectado === 'number' &&
+            Number.isFinite(pendingOcrResult.monto_detectado)
               ? String(pendingOcrResult.monto_detectado)
               : item.priceInput,
           currency: pendingOcrResult.moneda_detectada ?? item.currency,
@@ -293,11 +348,11 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
   const handleSave = async () => {
     if (isSubmitting || isSubmittingRef.current) return;
     setSubmitError(null);
-    if (!activeStore.trim()) {
+    if (!safeActiveStore.trim()) {
       setSubmitError('Selecciona el Punto de Venta (PDV).');
       return;
     }
-    if (!selectedProduct.trim()) {
+    if (!String(selectedProduct ?? '').trim()) {
       setSubmitError('Selecciona el producto evaluado.');
       return;
     }
@@ -317,10 +372,10 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
     try {
       await createPortalPriceSurvey({
         context,
-        store: activeStore.trim(),
+        store: safeActiveStore.trim(),
         cadena: selectedClientMeta?.cadena,
         zona: selectedClientMeta?.zona || context.direccion,
-        ourProduct: selectedProduct.trim(),
+        ourProduct: String(selectedProduct ?? '').trim(),
         ourPriceUsd: ownConverted.priceUsd > 0 ? ownConverted.priceUsd : ownNumericInput,
         ownCurrency,
         ownOriginalPrice: ownNumericInput,
@@ -328,7 +383,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
         bcvRateDate: bcvSnapshot?.fecha ?? getCaracasIsoDate(),
         competitors: competitors.map((c) => ({
           name: c.name,
-          originalPrice: Number(c.priceInput.replace(',', '.')) || 0,
+          originalPrice: Number(String(c.priceInput ?? '').replace(',', '.')) || 0,
           currency: c.currency,
         })),
         photoFile,
@@ -338,16 +393,16 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
         clientSubmissionId: clientSubmissionIdRef.current,
       });
       setSaveSuccess(true);
-      onNotify(`Monitoreo bimonetario guardado (${selectedProduct.trim()})`);
+      onNotify(`Monitoreo bimonetario guardado (${String(selectedProduct ?? '').trim()})`);
     } catch (err) {
       if (isTransientOfflineOrNetworkError(err)) {
         try {
           await enqueuePortalPriceAction({
             id: clientSubmissionIdRef.current,
-            store: activeStore.trim(),
+            store: safeActiveStore.trim(),
             cadena: selectedClientMeta?.cadena,
             zona: selectedClientMeta?.zona || context.direccion,
-            ourProduct: selectedProduct.trim(),
+            ourProduct: String(selectedProduct ?? '').trim(),
             ourPriceUsd: ownConverted.priceUsd > 0 ? ownConverted.priceUsd : ownNumericInput,
             ownCurrency,
             ownOriginalPrice: ownNumericInput,
@@ -355,7 +410,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
             bcvRateDate: bcvSnapshot?.fecha ?? getCaracasIsoDate(),
             competitors: competitors.map((c) => ({
               name: c.name,
-              originalPrice: Number(c.priceInput.replace(',', '.')) || 0,
+              originalPrice: Number(String(c.priceInput ?? '').replace(',', '.')) || 0,
               currency: c.currency,
             })),
             photoFile,
@@ -413,7 +468,9 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
               ) : null}
               <span>
                 BCV:{' '}
-                {activeBcvRate !== null ? `${activeBcvRate.toFixed(2)} Bs/USD` : 'Sin conexión'}
+                {formatSafeFixed(activeBcvRate, 2) !== null
+                  ? `${formatSafeFixed(activeBcvRate, 2)} Bs/USD`
+                  : 'Sin conexión'}
               </span>
               {bcvSnapshot?.isFallback && (
                 <span className="text-[9px] uppercase text-amber-400">· Respaldo</span>
@@ -424,12 +481,12 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
 
         <div className="pt-2 border-t border-neutral-800/80">
           <PortalStoreSelector
-            value={activeStore}
+            value={safeActiveStore}
             onChange={(store) => {
               savePortalActiveStore(store);
               onActiveStoreChange(store);
             }}
-            clients={clients}
+            clients={safeClients}
             label="Punto de Venta / Comercio:"
             testIdPrefix="precios-store"
           />
@@ -562,7 +619,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
                       type="file"
                       accept="image/*"
                       capture="environment"
-                      onChange={handlePhotoChange}
+                      onChange={(e) => void handlePhotoChange(e)}
                       className="hidden"
                     />
                   </label>
@@ -572,7 +629,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
                     <input
                       type="file"
                       accept="image/*"
-                      onChange={handlePhotoChange}
+                      onChange={(e) => void handlePhotoChange(e)}
                       className="hidden"
                     />
                   </label>
@@ -647,8 +704,8 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
                             )}
                           </div>
                           <strong className="text-emerald-400 font-mono shrink-0">
-                            {tag.monto_detectado !== null
-                              ? `${tag.moneda_detectada === 'VES' ? 'Bs.' : '$'} ${tag.monto_detectado.toFixed(2)}`
+                            {formatSafeFixed(tag?.monto_detectado, 2) !== null
+                              ? `${tag?.moneda_detectada === 'VES' ? 'Bs.' : '$'} ${formatSafeFixed(tag?.monto_detectado, 2)}`
                               : '—'}
                           </strong>
                         </div>
@@ -675,8 +732,8 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
                     <div>
                       <span className="text-neutral-500 block text-[9px] uppercase">Monto y Moneda</span>
                       <strong className="text-emerald-400 font-mono">
-                        {pendingOcrResult.monto_detectado !== null
-                          ? `${pendingOcrResult.moneda_detectada === 'VES' ? 'Bs.' : '$'} ${pendingOcrResult.monto_detectado.toFixed(2)} (${pendingOcrResult.moneda_detectada || '?'})`
+                        {formatSafeFixed(pendingOcrResult.monto_detectado, 2) !== null
+                          ? `${pendingOcrResult.moneda_detectada === 'VES' ? 'Bs.' : '$'} ${formatSafeFixed(pendingOcrResult.monto_detectado, 2)} (${pendingOcrResult.moneda_detectada || '?'})`
                           : 'No detectado'}
                       </strong>
                     </div>
@@ -752,7 +809,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
             <PortalProductSelector
               value={selectedProduct}
               onChange={(prod) => setSelectedProduct(prod)}
-              products={products}
+              products={safeProducts}
               label="2. Producto Evaluado (Catálogo Oficial):"
               testIdPrefix="precios-product"
             />
@@ -809,9 +866,9 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
                   className="w-full bg-[#171717] border border-neutral-800 rounded-xl px-3 py-2 text-xs text-emerald-400 font-mono font-bold"
                 >
                   {ownCurrency === 'VES'
-                    ? `$${ownConverted.priceUsd.toFixed(2)} USD`
-                    : ownConverted.priceBs !== null
-                      ? `Bs. ${ownConverted.priceBs.toFixed(2)}`
+                    ? `$${formatSafeFixed(ownConverted.priceUsd, 2) ?? '0.00'} USD`
+                    : formatSafeFixed(ownConverted.priceBs, 2) !== null
+                      ? `Bs. ${formatSafeFixed(ownConverted.priceBs, 2)}`
                       : '—'}
                 </div>
               </div>
@@ -838,7 +895,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
 
             <div className="space-y-2.5">
               {competitors.map((comp, idx) => {
-                const rawVal = Number(comp.priceInput.replace(',', '.')) || 0;
+                const rawVal = Number(String(comp.priceInput ?? '').replace(',', '.')) || 0;
                 let compUsd = 0;
                 try {
                   compUsd = convertAmountBimonetary({
@@ -963,7 +1020,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
                         <span className="text-neutral-400">
                           Normalizado:{' '}
-                          <strong className="text-white">${compUsd.toFixed(2)} USD</strong>
+                          <strong className="text-white">${formatSafeFixed(compUsd, 2) ?? '0.00'} USD</strong>
                         </span>
                         {ownConverted.priceUsd > 0 && compUsd > 0 && (
                           <span
