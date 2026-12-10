@@ -649,7 +649,18 @@ const HEIC_IMAGE_MIMES = new Set([
   'image/heif',
   'image/heic-sequence',
   'image/heif-sequence',
+  'image/avif',
+  'image/tiff',
+  'image/x-adobe-dng',
+  'image/dng',
+  'image/jxl',
+  'image/jp2',
+  'image/gif',
+  'image/bmp',
 ]);
+
+const TRANSCODABLE_PHOTO_EXT_REGEX =
+  /\.(heic|heif|hif|avif|dng|tiff?|jxl|jp2|j2k|gif|bmp)$/i;
 
 function isHeicOrHeifPortalImage(file: File | Blob): boolean {
   const mime = String(file?.type || '').trim().toLowerCase();
@@ -658,7 +669,7 @@ function isHeicOrHeifPortalImage(file: File | Blob): boolean {
     typeof File !== 'undefined' && file instanceof File
       ? String(file.name || '').trim().toLowerCase()
       : '';
-  return /\.(heic|heif)$/i.test(name);
+  return TRANSCODABLE_PHOTO_EXT_REGEX.test(name);
 }
 
 export function validatePortalImageFile(
@@ -682,8 +693,8 @@ export function validatePortalImageFile(
       ? String(file.name || '').trim().toLowerCase()
       : '';
 
-  // Fotos nativas de iPhone (HEIC/HEIF) admitidas para transcodificación automática a JPEG en <canvas>
-  if (HEIC_IMAGE_MIMES.has(rawMime) || (rawMime === '' && /\.(heic|heif)$/i.test(fileName))) {
+  // Fotos nativas de iPhone (HEIC/HEIF/ProRAW DNG/AVIF/JXL/TIFF/GIF/BMP) admitidas para transcodificación automática a JPEG en <canvas>
+  if (HEIC_IMAGE_MIMES.has(rawMime) || (rawMime === '' && TRANSCODABLE_PHOTO_EXT_REGEX.test(fileName))) {
     return { mimeType: 'image/jpeg', ext: 'jpg' };
   }
 

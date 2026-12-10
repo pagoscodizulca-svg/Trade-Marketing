@@ -19,6 +19,7 @@ import type { PriceCurrency } from '../utils/bimonetaryPriceMath';
 import {
   compressAttendancePhotoForMobileUpload,
   isHeicHeaderBytes,
+  isTranscodableIosImageHeaderBytes,
 } from '../utils/attendanceImageCompressor';
 import type { SeveridadIncidenciaPdv, TipoIncidenciaPdv } from './popIncidenciasService';
 import type { OperativeSucursal } from './userManagementService';
@@ -396,7 +397,7 @@ export function validateClientImageMagicBytes(
   ) {
     return { mimeType: 'image/webp', extension: 'webp', sizeBytes: bytes.byteLength };
   }
-  if (options?.allowHeic && isHeicHeaderBytes(bytes)) {
+  if (options?.allowHeic && (isHeicHeaderBytes(bytes) || isTranscodableIosImageHeaderBytes(bytes))) {
     return { mimeType: 'image/jpeg', extension: 'jpg', sizeBytes: bytes.byteLength };
   }
 

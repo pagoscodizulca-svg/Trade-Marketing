@@ -111,6 +111,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
   ]);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [isPreparingPhoto, setIsPreparingPhoto] = useState<boolean>(false);
   const [observations, setObservations] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const isSubmittingRef = useRef(false);
@@ -225,6 +226,7 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
     setSubmitError(null);
     setOcrError(null);
     setPendingOcrResult(null);
+    setIsPreparingPhoto(true);
     try {
       const preparedFile = await normalizePortalCameraPhotoFile(rawFile);
       validatePortalImageFile(preparedFile);
@@ -237,7 +239,11 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
         void runAiScanForFile(preparedFile);
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Foto inválida.');
+      const msg = err instanceof Error ? err.message : 'Foto inválida.';
+      setOcrError(msg);
+      setSubmitError(msg);
+    } finally {
+      setIsPreparingPhoto(false);
     }
   };
 
@@ -621,6 +627,13 @@ export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({
                     />
                   </label>
                 </div>
+              </div>
+            )}
+
+            {isPreparingPhoto && (
+              <div className="rounded-xl bg-neutral-900 border border-neutral-700 px-3 py-2 text-[11px] text-neutral-200 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-red-400 shrink-0" />
+                <span>Optimizando foto de alta resolución (iPhone / HD)...</span>
               </div>
             )}
 

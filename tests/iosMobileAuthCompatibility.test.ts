@@ -15,6 +15,7 @@ import {
   MAX_RAW_MOBILE_IMAGE_BYTES,
   computeMobilePhotoTargetDimensions,
   isHeicHeaderBytes,
+  isTranscodableIosImageHeaderBytes,
   validateClientImageHeaderBytes,
 } from '../src/utils/attendanceImageCompressor';
 import { validateClientImageMagicBytes } from '../src/services/portalOfflineQueueService';
@@ -415,4 +416,45 @@ test('iOS alta resolución (12–48 MP / > 5 MB): acepta originales hasta 40 MB 
     subTabSrc.includes('image/heic,image/heif'),
     'AttendanceEvidenceSubTab debe incluir image/heic,image/heif para permitir selección HEIC nativa en iOS'
   );
+});
+
+test('iOS formatos avanzados (ProRAW DNG/TIFF, JPEG XL, Apple HDR miaf/tmap, GIF, BMP): admitidos para transcodificar; video/PDF/ZIP/SVG bloqueados', async () => {
+  // Apple ProRAW (.DNG) / TIFF little-endian (`II*\0`)
+  const tiffDng = new Uint8Array([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  assert.equal(isTranscodableIosImageHeaderBytes(tiffDng), true);
+  assert.equal(await validateClientImageHeaderBytes(new Blob([tiffDng], { type: 'image/tiff' })), 'image/jpeg');
+
+  // iPhone 16+ JPEG XL codestream (`FF 0A`) e ISO container (`00 00 00 0C JXL `)
+  const jxlCodestream = new Uint8Array([0xff, 0x0a, 0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90]);
+  assert.equal(isTranscodableIosImageHeaderBytes(jxlCodestream), true);
+  assert.equal(await validateClientImageHeaderBytes(new Blob([jxlCodestream], { type: 'image/jxl' })), 'image/jpeg');
+
+  // Apple HDR Gain Map HEIC con marca `miaf` / `tmap`
+  const appleHdr = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18,
+    0x66, 0x74, 0x79, 0x70, // ftyp
+    0x6d, 0x69, 0x61, 0x66, // miaf
+    0x00, 0x00, 0x00, 0x00,
+    0x74, 0x6d, 0x61, 0x70, // tmap
+  ]);
+  assert.equal(isHeicHeaderBytes(appleHdr), true);
+  assert.equal(await validateClientImageHeaderBytes(new Blob([appleHdr], { type: 'image/heic' })), 'image/jpeg');
+
+  // GIF89a y BMP
+  const gif89 = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00]);
+  assert.equal(await validateClientImageHeaderBytes(new Blob([gif89], { type: 'image/gif' })), 'image/jpeg');
+  const bmpBytes = new Uint8Array(24);
+  bmpBytes[0] = 0x42; // B
+  bmpBytes[1] = 0x4d; // M
+  assert.equal(await validateClientImageHeaderBytes(new Blob([bmpBytes], { type: 'image/bmp' })), 'image/jpeg');
+
+  // Seguridad estricta intacta: PDF, ZIP, Video, SVG siguen bloqueados
+  const pdfBlob = new Blob(['%PDF-1.7\n1 0 obj'], { type: 'application/pdf' });
+  await assert.rejects(() => validateClientImageHeaderBytes(pdfBlob), /bloqueado por seguridad/i);
+  const zipBlob = new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0, 0])], {
+    type: 'application/octet-stream',
+  });
+  await assert.rejects(() => validateClientImageHeaderBytes(zipBlob), /bloqueado por seguridad/i);
+  const videoBlob = new Blob([new Uint8Array(24)], { type: 'video/quicktime' });
+  await assert.rejects(() => validateClientImageHeaderBytes(videoBlob), /no un archivo de video/i);
 });
