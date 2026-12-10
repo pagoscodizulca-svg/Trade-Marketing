@@ -16,7 +16,10 @@ import type {
   SlotFotoAsistencia,
 } from '../types/attendanceEvidences';
 import type { PriceCurrency } from '../utils/bimonetaryPriceMath';
-import { compressAttendancePhotoForMobileUpload } from '../utils/attendanceImageCompressor';
+import {
+  compressAttendancePhotoForMobileUpload,
+  isHeicHeaderBytes,
+} from '../utils/attendanceImageCompressor';
 import type { SeveridadIncidenciaPdv, TipoIncidenciaPdv } from './popIncidenciasService';
 import type { OperativeSucursal } from './userManagementService';
 import type { VerifiedShiftSession } from './shiftLinksService';
@@ -324,7 +327,8 @@ function openPortalQueueDb(): Promise<IDBDatabase> {
  */
 export function validateClientImageMagicBytes(
   rawBytes: ArrayBuffer | Uint8Array,
-  maxBytes: number = MAX_OFFLINE_INCIDENCIA_PHOTO_BYTES
+  maxBytes: number = MAX_OFFLINE_INCIDENCIA_PHOTO_BYTES,
+  options?: { allowHeic?: boolean }
 ): {
   mimeType: AllowedIncidenciaPhotoMime;
   extension: 'jpg' | 'png' | 'webp';
@@ -336,7 +340,8 @@ export function validateClientImageMagicBytes(
     throw new Error('El archivo de evidencia fotográfica está vacío.');
   }
   if (bytes.byteLength > maxBytes) {
-    throw new Error('La fotografía supera el límite máximo permitido de 5 MB.');
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(`La fotografía supera el límite máximo permitido de ${maxMb} MB.`);
   }
   if (bytes.byteLength < 12) {
     throw new Error(
@@ -390,6 +395,9 @@ export function validateClientImageMagicBytes(
     bytes[11] === 0x50
   ) {
     return { mimeType: 'image/webp', extension: 'webp', sizeBytes: bytes.byteLength };
+  }
+  if (options?.allowHeic && isHeicHeaderBytes(bytes)) {
+    return { mimeType: 'image/jpeg', extension: 'jpg', sizeBytes: bytes.byteLength };
   }
 
   throw new Error(

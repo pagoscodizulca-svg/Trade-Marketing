@@ -26,7 +26,7 @@ import {
 } from '../../services/promotoraCampoService';
 import { fetchOfficialBcvRate } from '../../services/bcvRateService';
 import { scanShelfPriceTagWithAi } from '../../services/priceOcrService';
-import { compressAttendancePhotoForMobileUpload } from '../../utils/attendanceImageCompressor';
+import { prepareMobilePhotoFile } from '../../utils/attendanceImageCompressor';
 import {
   computeBimonetaryGap,
   convertAmountBimonetary,
@@ -65,9 +65,6 @@ const CURRENCY_OPTIONS: ReadonlyArray<{ id: PriceCurrency; label: string }> = [
   { id: 'VES', label: 'Bs (VES)' },
 ];
 
-const DIRECT_SAFE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const AUTO_COMPRESS_THRESHOLD_BYTES = 4.5 * 1024 * 1024;
-
 function formatSafeFixed(value: unknown, decimals = 2): string | null {
   if (value === null || value === undefined || value === '') return null;
   const n = typeof value === 'number' ? value : Number(value);
@@ -75,22 +72,12 @@ function formatSafeFixed(value: unknown, decimals = 2): string | null {
 }
 
 async function normalizePortalCameraPhotoFile(file: File): Promise<File> {
-  const mime = String(file.type || '').trim().toLowerCase();
-  const needsTranscodeOrCompress =
-    !DIRECT_SAFE_IMAGE_MIMES.has(mime) || file.size > AUTO_COMPRESS_THRESHOLD_BYTES;
-  if (!needsTranscodeOrCompress || typeof document === 'undefined') {
-    return file;
-  }
-  const compressed = await compressAttendancePhotoForMobileUpload(file, {
+  const prepared = await prepareMobilePhotoFile(file, {
     maxLongestSidePx: 1600,
     quality: 0.82,
+    fallbackName: 'hablador',
   });
-  const ext = compressed.mimeType === 'image/webp' ? 'webp' : 'jpg';
-  const baseName = String(file.name || 'hablador').replace(/\.[^.]+$/, '');
-  return new File([compressed.blob], `${baseName}.${ext}`, {
-    type: compressed.mimeType,
-    lastModified: Date.now(),
-  });
+  return prepared.file;
 }
 
 export const PortalPreciosTab: React.FC<PortalPreciosTabProps> = ({

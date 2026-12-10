@@ -538,15 +538,15 @@ export const IncidenciaQuickModal: React.FC<IncidenciaQuickModalProps> = ({
               className="text-xs font-bold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
             >
               <Camera className="w-3.5 h-3.5 text-red-400" />
-              <span>Evidencia fotográfica (recomendada · máx. 5 MB)</span>
+              <span>Evidencia fotográfica (recomendada · ajuste automático)</span>
             </label>
-            <span className="text-[10px] font-mono text-zinc-500">JPEG · PNG · WebP</span>
+            <span className="text-[10px] font-mono text-zinc-500">HEIC · JPG · PNG · WebP</span>
           </div>
 
           <input
             id="incidencia-photo-input"
             type="file"
-            accept="image/jpeg,image/png,image/webp"
+            accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
             onChange={(e) => void handlePhotoChange(e)}
             disabled={submitting || checkingPhoto}
             className="block w-full text-xs text-zinc-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-zinc-800 file:text-white hover:file:bg-zinc-700 cursor-pointer"

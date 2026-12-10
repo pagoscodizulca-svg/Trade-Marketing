@@ -12,6 +12,7 @@ import {
   validateClientImageMagicBytes,
   type AllowedIncidenciaPhotoMime,
 } from '../services/portalOfflineQueueService';
+import { MAX_RAW_MOBILE_IMAGE_BYTES } from './attendanceImageCompressor';
 import { isCanvasFrameSolidBlack } from './cameraFrameGuard';
 
 export const MAX_OFFLINE_COMPRESSED_PHOTO_BYTES = 350 * 1024; // 350 KB estricto
@@ -84,10 +85,15 @@ export async function compressOfflineEvidencePhoto(
   input: File | Blob,
   maxBytes: number = MAX_OFFLINE_COMPRESSED_PHOTO_BYTES
 ): Promise<CompressedOfflinePhotoResult> {
+  const hasDom = typeof document !== 'undefined';
   const rawBuffer = await input.arrayBuffer();
-  const verified = validateClientImageMagicBytes(rawBuffer, 15 * 1024 * 1024);
+  const verified = validateClientImageMagicBytes(
+    rawBuffer,
+    hasDom ? MAX_RAW_MOBILE_IMAGE_BYTES : 15 * 1024 * 1024,
+    { allowHeic: hasDom }
+  );
 
-  if (typeof document === 'undefined') {
+  if (!hasDom) {
     if (rawBuffer.byteLength > maxBytes) {
       throw new Error(
         `La fotografía supera el límite offline de ${Math.round(maxBytes / 1024)} KB.`
@@ -114,15 +120,22 @@ export async function compressOfflineEvidencePhoto(
 
   if (typeof createImageBitmap === 'function') {
     try {
-      bitmap = await createImageBitmap(input);
+      bitmap = await createImageBitmap(input, { imageOrientation: 'from-image' });
       source = bitmap;
       naturalWidth = bitmap.width;
       naturalHeight = bitmap.height;
     } catch {
-      const img = await loadImageElement(input);
-      source = img;
-      naturalWidth = img.naturalWidth || img.width;
-      naturalHeight = img.naturalHeight || img.height;
+      try {
+        bitmap = await createImageBitmap(input);
+        source = bitmap;
+        naturalWidth = bitmap.width;
+        naturalHeight = bitmap.height;
+      } catch {
+        const img = await loadImageElement(input);
+        source = img;
+        naturalWidth = img.naturalWidth || img.width;
+        naturalHeight = img.naturalHeight || img.height;
+      }
     }
   } else {
     const img = await loadImageElement(input);
@@ -141,43 +154,48 @@ export async function compressOfflineEvidencePhoto(
       const canvas = document.createElement('canvas');
       canvas.width = dims.width;
       canvas.height = dims.height;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) {
-        throw new Error('No se pudo inicializar Canvas 2D para comprimir la fotografía.');
-      }
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, dims.width, dims.height);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(source, 0, 0, dims.width, dims.height);
-
-      // Respaldo anti-fotograma negro si createImageBitmap falló al decodificar en GPU móvil
-      if (bitmap && isCanvasFrameSolidBlack(ctx, dims.width, dims.height)) {
-        const imgFallback = await loadImageElement(input);
-        if (typeof imgFallback.decode === 'function') {
-          await imgFallback.decode().catch(() => undefined);
+      try {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) {
+          throw new Error('No se pudo inicializar Canvas 2D para comprimir la fotografía.');
         }
-        source = imgFallback;
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, dims.width, dims.height);
-        ctx.drawImage(imgFallback, 0, 0, dims.width, dims.height);
-      }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, 0, 0, dims.width, dims.height);
 
-      let candidate = await canvasToBlob(canvas, 'image/webp', step.quality);
-      let candidateMime: AllowedIncidenciaPhotoMime = 'image/webp';
-
-      if (!candidate || candidate.type !== 'image/webp') {
-        candidate = await canvasToBlob(canvas, 'image/jpeg', step.quality);
-        candidateMime = 'image/jpeg';
-      }
-
-      if (candidate) {
-        bestBlob = candidate;
-        bestMime = candidateMime;
-        bestDims = dims;
-        if (candidate.size <= maxBytes) {
-          break;
+        // Respaldo anti-fotograma negro si createImageBitmap falló al decodificar en GPU móvil
+        if (bitmap && isCanvasFrameSolidBlack(ctx, dims.width, dims.height)) {
+          const imgFallback = await loadImageElement(input);
+          if (typeof imgFallback.decode === 'function') {
+            await imgFallback.decode().catch(() => undefined);
+          }
+          source = imgFallback;
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, dims.width, dims.height);
+          ctx.drawImage(imgFallback, 0, 0, dims.width, dims.height);
         }
+
+        let candidate = await canvasToBlob(canvas, 'image/webp', step.quality);
+        let candidateMime: AllowedIncidenciaPhotoMime = 'image/webp';
+
+        if (!candidate || candidate.type !== 'image/webp') {
+          candidate = await canvasToBlob(canvas, 'image/jpeg', step.quality);
+          candidateMime = 'image/jpeg';
+        }
+
+        if (candidate) {
+          bestBlob = candidate;
+          bestMime = candidateMime;
+          bestDims = dims;
+          if (candidate.size <= maxBytes) {
+            break;
+          }
+        }
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
       }
     }
 

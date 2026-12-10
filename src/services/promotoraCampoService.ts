@@ -13,6 +13,7 @@ import {
 } from '../types/attendanceEvidences';
 import { isValidCoordinatePair } from '../utils/geofenceHaversine';
 import { isCanvasFrameSolidBlack } from '../utils/cameraFrameGuard';
+import { MAX_RAW_MOBILE_IMAGE_BYTES } from '../utils/attendanceImageCompressor';
 import type {
   ShelfAiRecommendationPayload,
   ShelfScanMetrics,
@@ -660,15 +661,20 @@ function isHeicOrHeifPortalImage(file: File | Blob): boolean {
   return /\.(heic|heif)$/i.test(name);
 }
 
-export function validatePortalImageFile(file: File | Blob): {
+export function validatePortalImageFile(
+  file: File | Blob,
+  options?: { maxBytes?: number }
+): {
   mimeType: AllowedAttendanceImageMime;
   ext: 'jpg' | 'png' | 'webp';
 } {
   if (!file || file.size <= 0) {
     throw new Error('La imagen seleccionada está vacía.');
   }
-  if (file.size > MAX_ATTENDANCE_EVIDENCE_BYTES) {
-    throw new Error('La fotografía supera el límite máximo permitido de 5 MB.');
+  const maxBytes = options?.maxBytes ?? MAX_ATTENDANCE_EVIDENCE_BYTES;
+  if (file.size > maxBytes) {
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    throw new Error(`La fotografía supera el límite máximo permitido de ${maxMb} MB.`);
   }
   const rawMime = String(file.type || '').trim().toLowerCase();
   const fileName =
@@ -760,12 +766,17 @@ export async function stampAndCompressImageBlob(params: {
   height: number | null;
   sha256Hex: string;
 }> {
-  const validated = validatePortalImageFile(params.file);
+  const hasDomCanvas = typeof document !== 'undefined' && typeof Image !== 'undefined';
+  // En navegador aceptamos originales iOS/Android de alta resolución (hasta 40 MB) y los comprimimos <= 5 MB.
+  // En entornos headless sin DOM Canvas exigimos <= 5 MB directamente.
+  const validated = validatePortalImageFile(params.file, {
+    maxBytes: hasDomCanvas ? MAX_RAW_MOBILE_IMAGE_BYTES : MAX_ATTENDANCE_EVIDENCE_BYTES,
+  });
   const sourceIsHeic = isHeicOrHeifPortalImage(params.file);
   const maxDim = params.maxDimension ?? 1024;
 
   // En entornos headless o archivos pequeños PNG sintéticos de QA, si Canvas no está disponible devolvemos el original validado
-  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+  if (!hasDomCanvas) {
     const sha256Hex = await computeSha256Hex(params.file);
     return {
       blob: params.file,
@@ -777,75 +788,124 @@ export async function stampAndCompressImageBlob(params: {
     };
   }
 
-  try {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
-      reader.readAsDataURL(params.file);
-    });
+  let objectUrl: string | null = null;
+  let bitmapToClose: ImageBitmap | null = null;
 
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('No se pudo decodificar la imagen.'));
-      el.src = dataUrl;
-    });
-    if (typeof img.decode === 'function') {
-      await img.decode().catch(() => undefined);
+  try {
+    let drawSource: CanvasImageSource;
+    let naturalWidth = 640;
+    let naturalHeight = 480;
+
+    const loadViaObjectUrl = async (): Promise<HTMLImageElement> => {
+      objectUrl = URL.createObjectURL(params.file);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('No se pudo decodificar la imagen.'));
+        el.src = objectUrl!;
+      });
+      if (typeof img.decode === 'function') {
+        await img.decode().catch(() => undefined);
+      }
+      return img;
+    };
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmapToClose = await createImageBitmap(params.file, { imageOrientation: 'from-image' });
+        drawSource = bitmapToClose;
+        naturalWidth = bitmapToClose.width || 640;
+        naturalHeight = bitmapToClose.height || 480;
+      } catch {
+        const img = await loadViaObjectUrl();
+        drawSource = img;
+        naturalWidth = img.naturalWidth || img.width || 640;
+        naturalHeight = img.naturalHeight || img.height || 480;
+      }
+    } else {
+      const img = await loadViaObjectUrl();
+      drawSource = img;
+      naturalWidth = img.naturalWidth || img.width || 640;
+      naturalHeight = img.naturalHeight || img.height || 480;
     }
 
-    let width = img.naturalWidth || img.width || 640;
-    let height = img.naturalHeight || img.height || 480;
-    // Evitar distorsionar imágenes diminutas de prueba QA (< 16px)
-    if (width >= 32 && height >= 32) {
-      if (width > maxDim || height > maxDim) {
-        if (width >= height) {
-          height = Math.max(1, Math.round((height * maxDim) / width));
-          width = maxDim;
-        } else {
-          width = Math.max(1, Math.round((width * maxDim) / height));
-          height = maxDim;
+    // Evitar distorsionar imágenes diminutas de prueba QA (< 32px)
+    if (naturalWidth >= 32 && naturalHeight >= 32) {
+      const passPlan: ReadonlyArray<{ dim: number; quality: number }> = [
+        { dim: maxDim, quality: 0.82 },
+        { dim: Math.min(maxDim, 960), quality: 0.72 },
+        { dim: Math.min(maxDim, 800), quality: 0.6 },
+      ];
+      let triedHtmlFallback = false;
+
+      for (const pass of passPlan) {
+        let width = naturalWidth;
+        let height = naturalHeight;
+        if (width > pass.dim || height > pass.dim) {
+          if (width >= height) {
+            height = Math.max(1, Math.round((height * pass.dim) / width));
+            width = pass.dim;
+          } else {
+            width = Math.max(1, Math.round((width * pass.dim) / height));
+            height = pass.dim;
+          }
         }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (ctx) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
 
-        // Si el motor gráfico móvil dibujó un fotograma negro/corrupto, NO sobrescribir la foto real:
-        // caer al archivo original ya validado por magic bytes.
-        if (!isCanvasFrameSolidBlack(ctx, width, height)) {
-          if (params.watermarkText && height >= 120) {
-            const barH = Math.min(44, Math.max(26, Math.round(height * 0.08)));
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-            ctx.fillRect(0, height - barH, width, barH);
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        try {
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) continue;
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(drawSource, 0, 0, width, height);
+
+          if (bitmapToClose && !triedHtmlFallback && isCanvasFrameSolidBlack(ctx, width, height)) {
+            triedHtmlFallback = true;
+            const img = await loadViaObjectUrl();
+            drawSource = img;
             ctx.fillStyle = '#ffffff';
-            ctx.font = `bold ${Math.max(10, Math.round(barH * 0.36))}px monospace`;
-            ctx.fillText(params.watermarkText.slice(0, 95), 10, height - Math.round(barH * 0.32));
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
           }
 
-          const outMime: AllowedAttendanceImageMime =
-            validated.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
-          const outExt: 'jpg' | 'png' = outMime === 'image/png' ? 'png' : 'jpg';
-          const outBlob = await new Promise<Blob | null>((resolve) =>
-            canvas.toBlob((b) => resolve(b), outMime, 0.82)
-          );
-          if (outBlob && outBlob.size > 0 && outBlob.size <= MAX_ATTENDANCE_EVIDENCE_BYTES) {
-            const sha256Hex = await computeSha256Hex(outBlob);
-            return {
-              blob: outBlob,
-              mimeType: outMime,
-              ext: outExt,
-              width,
-              height,
-              sha256Hex,
-            };
+          if (!isCanvasFrameSolidBlack(ctx, width, height)) {
+            if (params.watermarkText && height >= 120) {
+              const barH = Math.min(44, Math.max(26, Math.round(height * 0.08)));
+              ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+              ctx.fillRect(0, height - barH, width, barH);
+              ctx.fillStyle = '#ffffff';
+              ctx.font = `bold ${Math.max(10, Math.round(barH * 0.36))}px monospace`;
+              ctx.fillText(params.watermarkText.slice(0, 95), 10, height - Math.round(barH * 0.32));
+            }
+
+            // Fotos móviles (incluyendo capturas PNG grandes de iOS Retina) se exportan a JPEG liviano;
+            // únicamente PNG diminutos (< 100 KB) conservan PNG.
+            const keepPng = validated.mimeType === 'image/png' && params.file.size <= 100 * 1024;
+            const outMime: AllowedAttendanceImageMime = keepPng ? 'image/png' : 'image/jpeg';
+            const outExt: 'jpg' | 'png' = keepPng ? 'png' : 'jpg';
+            const outBlob = await new Promise<Blob | null>((resolve) =>
+              canvas.toBlob((b) => resolve(b), outMime, pass.quality)
+            );
+            if (outBlob && outBlob.size > 0 && outBlob.size <= MAX_ATTENDANCE_EVIDENCE_BYTES) {
+              const sha256Hex = await computeSha256Hex(outBlob);
+              return {
+                blob: outBlob,
+                mimeType: outMime,
+                ext: outExt,
+                width,
+                height,
+                sha256Hex,
+              };
+            }
           }
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
         }
       }
     }
@@ -855,12 +915,29 @@ export async function stampAndCompressImageBlob(params: {
         'Tu navegador no pudo convertir la foto HEIC a JPEG. Usa "Cámara In-App" o selecciona una foto en formato JPEG/PNG.'
       );
     }
-    // Fallback seguro al blob original ya validado
+    if (params.file.size > MAX_ATTENDANCE_EVIDENCE_BYTES) {
+      throw new Error(
+        'No se pudo comprimir la fotografía de alta resolución por debajo de 5 MB. Intenta capturarla nuevamente con "Cámara In-App".'
+      );
+    }
+    // Fallback seguro al blob original ya validado (<= 5 MB)
+  } finally {
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+    if (bitmapToClose && typeof bitmapToClose.close === 'function') {
+      bitmapToClose.close();
+    }
   }
 
   if (sourceIsHeic) {
     throw new Error(
       'No se pudo convertir la foto HEIC a JPEG antes de subirla. Intenta capturar la fotografía nuevamente.'
+    );
+  }
+  if (params.file.size > MAX_ATTENDANCE_EVIDENCE_BYTES) {
+    throw new Error(
+      'No se pudo optimizar la fotografía por debajo del límite de 5 MB. Intenta capturarla nuevamente.'
     );
   }
 

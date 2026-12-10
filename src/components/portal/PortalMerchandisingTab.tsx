@@ -31,7 +31,7 @@ import {
   type PortalPromotoraContext,
 } from '../../services/promotoraCampoService';
 import { scanGondolaShelfWithAi } from '../../services/shelfScanService';
-import { compressAttendancePhotoForMobileUpload } from '../../utils/attendanceImageCompressor';
+import { prepareMobilePhotoFile } from '../../utils/attendanceImageCompressor';
 import {
   DEFAULT_GONDOLA_WIDTH_METERS,
   SHELF_CATEGORY_PROFILES,
@@ -55,9 +55,6 @@ const SHELF_POSITION_OPTIONS: ReadonlyArray<{ id: ShelfPositionZone; label: stri
   { id: 'MIXTO', label: 'Mixto' },
 ];
 
-const DIRECT_SAFE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const AUTO_COMPRESS_THRESHOLD_BYTES = 4.5 * 1024 * 1024;
-
 function formatSafeFixed(value: unknown, decimals = 2): string {
   if (value === null || value === undefined || value === '') return '0.00';
   const n = typeof value === 'number' ? value : Number(value);
@@ -80,22 +77,12 @@ function getCaracasClock24h(): string {
 }
 
 async function normalizeMerchCameraPhotoFile(file: File): Promise<File> {
-  const mime = String(file.type || '').trim().toLowerCase();
-  const needsTranscodeOrCompress =
-    !DIRECT_SAFE_IMAGE_MIMES.has(mime) || file.size > AUTO_COMPRESS_THRESHOLD_BYTES;
-  if (!needsTranscodeOrCompress || typeof document === 'undefined') {
-    return file;
-  }
-  const compressed = await compressAttendancePhotoForMobileUpload(file, {
+  const prepared = await prepareMobilePhotoFile(file, {
     maxLongestSidePx: 1600,
     quality: 0.82,
+    fallbackName: 'gondola',
   });
-  const ext = compressed.mimeType === 'image/webp' ? 'webp' : 'jpg';
-  const baseName = String(file.name || 'gondola').replace(/\.[^.]+$/, '');
-  return new File([compressed.blob], `${baseName}.${ext}`, {
-    type: compressed.mimeType,
-    lastModified: Date.now(),
-  });
+  return prepared.file;
 }
 
 interface PortalMerchandisingTabProps {
@@ -1169,7 +1156,7 @@ export const PortalMerchandisingTab: React.FC<PortalMerchandisingTabProps> = ({
           <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-300">
-                Evidencia Fotográfica ({photoFiles.length}/6 · Máx. 5 MB c/u):
+                Evidencia Fotográfica ({photoFiles.length}/6 · Ajuste automático iOS/Android):
               </span>
               {photoFiles.length < 6 && (
                 <label className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer">

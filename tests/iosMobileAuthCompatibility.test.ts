@@ -12,9 +12,12 @@ import {
 } from '../src/utils/mobileAuthCompat';
 import { normalizePortalEmail } from '../src/services/authService';
 import {
+  MAX_RAW_MOBILE_IMAGE_BYTES,
+  computeMobilePhotoTargetDimensions,
   isHeicHeaderBytes,
   validateClientImageHeaderBytes,
 } from '../src/utils/attendanceImageCompressor';
+import { validateClientImageMagicBytes } from '../src/services/portalOfflineQueueService';
 import { validatePortalImageFile } from '../src/services/promotoraCampoService';
 import {
   crearClienteSupabase,
@@ -347,4 +350,69 @@ test('iOS HEIC/HEIF: acepta fotos nativas de iPhone para transcodificar a JPEG y
   });
   await assert.rejects(() => validateClientImageHeaderBytes(svgBlob), /Formato bloqueado/);
   assert.throws(() => validatePortalImageFile(svgBlob), /Formato de imagen no permitido/);
+});
+
+test('iOS alta resolución (12–48 MP / > 5 MB): acepta originales hasta 40 MB para compresión previa, escala proporción y mantiene tope final 5 MB', async () => {
+  // 1. iPhone 15/16 Pro 48 MP (8064×6048) -> escala proporcional a 1600×1200 (por debajo del límite Canvas iOS 16.7 MP)
+  const scaled48Mp = computeMobilePhotoTargetDimensions(8064, 6048, 1600);
+  assert.deepEqual(scaled48Mp, { width: 1600, height: 1200 });
+  const scaledPortrait = computeMobilePhotoTargetDimensions(3024, 4032, 1440);
+  assert.deepEqual(scaledPortrait, { width: 1080, height: 1440 });
+
+  // 2. HEIC con `major_brand` genérico `iso6` y `compatible_brands` conteniendo `heic`
+  const compatHeic = new Uint8Array([
+    0x00, 0x00, 0x00, 0x18,
+    0x66, 0x74, 0x79, 0x70, // ftyp
+    0x69, 0x73, 0x6f, 0x36, // iso6
+    0x00, 0x00, 0x00, 0x00,
+    0x6d, 0x69, 0x66, 0x31, // mif1 (compatible brand)
+    0x68, 0x65, 0x69, 0x63, // heic
+  ]);
+  assert.equal(isHeicHeaderBytes(compatHeic), true);
+  assert.equal(
+    validateClientImageMagicBytes(compatHeic, MAX_RAW_MOBILE_IMAGE_BYTES, { allowHeic: true }).mimeType,
+    'image/jpeg'
+  );
+
+  // 3. Foto JPEG de iPhone de 8.5 MB (> 5 MB) aceptada en entrada cruda (hasta 40 MB) para compresión previa
+  const rawIphoneJpeg = new Uint8Array(Math.round(8.5 * 1024 * 1024));
+  rawIphoneJpeg[0] = 0xff;
+  rawIphoneJpeg[1] = 0xd8;
+  rawIphoneJpeg[2] = 0xff;
+  rawIphoneJpeg[3] = 0xe1;
+  const rawIphoneBlob = new Blob([rawIphoneJpeg], { type: 'image/jpeg' });
+  assert.equal(await validateClientImageHeaderBytes(rawIphoneBlob), 'image/jpeg');
+  assert.deepEqual(
+    validatePortalImageFile(rawIphoneBlob, { maxBytes: MAX_RAW_MOBILE_IMAGE_BYTES }),
+    { mimeType: 'image/jpeg', ext: 'jpg' }
+  );
+  // El validador directo sin compresión sigue protegiendo el límite final de 5 MB
+  assert.throws(() => validatePortalImageFile(rawIphoneBlob), /5 MB/);
+
+  // 4. Verificación estática de cableado en todos los selectores móviles (Asistencia, Precios, Merchandising, Incidencias)
+  const asistenciaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/portal/PortalAsistenciaTab.tsx'),
+    'utf8'
+  );
+  const incidenciaSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/portal/IncidenciaQuickModal.tsx'),
+    'utf8'
+  );
+  const subTabSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/field/AttendanceEvidenceSubTab.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    asistenciaSrc.includes('prepareMobilePhotoFile(') &&
+      asistenciaSrc.indexOf('prepareMobilePhotoFile(') < asistenciaSrc.indexOf('validatePortalImageFile(prepared.file)'),
+    'PortalAsistenciaTab debe comprimir/adaptar la foto iOS ANTES de validar el límite final de 5 MB'
+  );
+  assert.ok(
+    incidenciaSrc.includes('image/heic,image/heif'),
+    'IncidenciaQuickModal debe incluir image/heic,image/heif para permitir selección HEIC nativa en iOS'
+  );
+  assert.ok(
+    subTabSrc.includes('image/heic,image/heif'),
+    'AttendanceEvidenceSubTab debe incluir image/heic,image/heif para permitir selección HEIC nativa en iOS'
+  );
 });

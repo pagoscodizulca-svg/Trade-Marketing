@@ -1,5 +1,8 @@
 import type { PriceOcrDetectionResult } from '../types';
-import { compressAttendancePhotoForMobileUpload } from '../utils/attendanceImageCompressor';
+import {
+  AUTO_OPTIMIZE_MOBILE_PHOTO_BYTES,
+  compressAttendancePhotoForMobileUpload,
+} from '../utils/attendanceImageCompressor';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 
 const ALLOWED_OCR_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -93,7 +96,7 @@ export async function scanShelfPriceTagWithAi(file: File | Blob): Promise<PriceO
   let mime = String(file.type || '').trim().toLowerCase();
 
   if (
-    (!ALLOWED_OCR_MIMES.has(mime) || file.size > MAX_OCR_IMAGE_BYTES) &&
+    (!ALLOWED_OCR_MIMES.has(mime) || file.size > AUTO_OPTIMIZE_MOBILE_PHOTO_BYTES) &&
     typeof document !== 'undefined'
   ) {
     const compressed = await compressAttendancePhotoForMobileUpload(file, {

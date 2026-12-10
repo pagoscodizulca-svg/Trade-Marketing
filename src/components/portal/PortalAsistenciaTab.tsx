@@ -29,6 +29,7 @@ import {
   isVideoElementFrameReady,
   requestResilientCameraStream,
 } from '../../utils/cameraFrameGuard';
+import { prepareMobilePhotoFile } from '../../utils/attendanceImageCompressor';
 import {
   PortalAttendanceSubmitError,
   fetchPortalTodayAttendance,
@@ -203,6 +204,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | Blob | null>(null);
+  const [isPreparingPhoto, setIsPreparingPhoto] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
 
   // Envío (doble candado contra doble clic + AbortController en desmontaje)
@@ -445,18 +447,27 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
     }
   };
 
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFile = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!rawFile) return;
     setFileError(null);
+    setSelectedFile(null);
+    setIsPreparingPhoto(true);
     try {
-      validatePortalImageFile(file);
-      setSelectedFile(file);
-      setPreviewUrl(URL.createObjectURL(file));
+      const prepared = await prepareMobilePhotoFile(rawFile, {
+        maxLongestSidePx: 1440,
+        quality: 0.82,
+        fallbackName: 'asistencia',
+      });
+      validatePortalImageFile(prepared.file);
+      setSelectedFile(prepared.file);
+      setPreviewUrl(URL.createObjectURL(prepared.file));
       stopCamera();
     } catch (err) {
       setFileError(err instanceof Error ? err.message : 'Archivo de imagen inválido.');
+    } finally {
+      setIsPreparingPhoto(false);
     }
   };
 
@@ -491,7 +502,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
   }, []);
 
   const handleSubmitAttendance = async () => {
-    if (isSubmitting || isSubmittingRef.current) return;
+    if (isSubmitting || isSubmittingRef.current || isPreparingPhoto) return;
     setSubmitError(null);
     setSubmitErrorCategory(null);
 
@@ -981,7 +992,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
           <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-300">
-                3. Fotografía de Evidencia (JPG / PNG / WebP · Máx. 5 MB):
+                3. Fotografía de Evidencia (iPhone HEIC / JPG / PNG / WebP · Ajuste automático):
               </span>
               {isCameraActive && (
                 <button
@@ -1074,6 +1085,13 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
               )}
             </div>
 
+            {isPreparingPhoto && (
+              <div className="p-2.5 rounded-xl bg-neutral-900 border border-neutral-700 text-neutral-200 text-xs flex items-center gap-2">
+                <Loader2 className="w-4 h-4 text-red-400 animate-spin shrink-0" />
+                <span>Optimizando fotografía de alta resolución (iOS / HD)...</span>
+              </div>
+            )}
+
             {fileError && (
               <div className="p-2.5 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-xs flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
@@ -1086,7 +1104,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
               type="file"
               accept="image/*"
               capture={facingMode === 'user' ? 'user' : 'environment'}
-              onChange={handleFileInputChange}
+              onChange={(e) => void handleFileInputChange(e)}
               className="hidden"
             />
             <input
@@ -1094,7 +1112,7 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
               data-testid="portal-asistencia-file-input"
               type="file"
               accept="image/*"
-              onChange={handleFileInputChange}
+              onChange={(e) => void handleFileInputChange(e)}
               className="hidden"
             />
 

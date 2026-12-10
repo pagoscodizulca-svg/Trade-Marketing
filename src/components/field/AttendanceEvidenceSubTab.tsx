@@ -1036,7 +1036,7 @@ export const AttendanceEvidenceSubTab: React.FC<AttendanceEvidenceSubTabProps> =
             fileInputsRef.current[slotOpKey] = el;
           }}
           type="file"
-          accept="image/jpeg,image/png,image/webp"
+          accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
           capture="environment"
           aria-label={actionAriaLabel}
           disabled={isUploading}

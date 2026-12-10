@@ -562,7 +562,7 @@ test('Compuerta G3/G4 · Smoke SSR de Renderizado UI + Invariantes de Seguridad 
     assert.match(openHtml, /SLA: 4h/);
     assert.match(openHtml, /id="incidencia-photo-input"/);
     assert.match(openHtml, /type="file"/);
-    assert.match(openHtml, /accept="image\/jpeg,image\/png,image\/webp"/);
+    assert.match(openHtml, /accept="image\/jpeg,image\/png,image\/webp(?:,image\/heic,image\/heif)?"/);
 
     // Verificación unitaria de enqueuePortalIncidenciaOffline (codizulca_portal_offline_v1)
     assert.equal(PORTAL_OFFLINE_IDB_NAME, 'codizulca_portal_offline_v1');
