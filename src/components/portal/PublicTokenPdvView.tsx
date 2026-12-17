@@ -93,43 +93,76 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
     void loadBootstrap();
   }, [initialBootstrapForQa, loadBootstrap]);
 
+  const safeTiendas = useMemo(
+    () =>
+      Array.isArray(bootstrap?.tiendas)
+        ? bootstrap.tiendas.filter((t) => Boolean(t && typeof t === 'object'))
+        : [],
+    [bootstrap]
+  );
+  const safePromotoras = useMemo(
+    () =>
+      Array.isArray(bootstrap?.promotoras)
+        ? bootstrap.promotoras.filter((p) => Boolean(p && typeof p === 'object'))
+        : [],
+    [bootstrap]
+  );
+  const safeDegustaciones = useMemo(
+    () =>
+      Array.isArray(bootstrap?.degustacionesAutorizadas)
+        ? bootstrap.degustacionesAutorizadas.filter((d) => Boolean(d && typeof d === 'object'))
+        : [],
+    [bootstrap]
+  );
+  const safeProductos = useMemo(
+    () =>
+      Array.isArray(bootstrap?.productos)
+        ? bootstrap.productos.filter((p) => Boolean(p && typeof p === 'object'))
+        : [],
+    [bootstrap]
+  );
+
   const selectedDegustacion = useMemo(() => {
     if (!bootstrap || !selectedDegustacionId) return null;
     return (
-      bootstrap.degustacionesAutorizadas.find(
-        (d) => d.degustacion_id === selectedDegustacionId
-      ) ?? null
+      safeDegustaciones.find((d) => d.degustacion_id === selectedDegustacionId) ?? null
     );
-  }, [bootstrap, selectedDegustacionId]);
+  }, [bootstrap, safeDegustaciones, selectedDegustacionId]);
 
   useEffect(() => {
     if (!selectedDegustacion || !bootstrap) return;
     if (selectedDegustacion.promotora_id) {
       setSelectedPromotoraId(selectedDegustacion.promotora_id);
     }
-    const matchedStore = bootstrap.tiendas.find(
-      (t) =>
-        t.nombre_comercial.trim().toUpperCase() ===
-        selectedDegustacion.cliente_nombre.trim().toUpperCase()
-    );
+    const targetClientName = String(selectedDegustacion.cliente_nombre ?? '')
+      .trim()
+      .toUpperCase();
+    const matchedStore = targetClientName
+      ? safeTiendas.find(
+          (t) => String(t.nombre_comercial ?? '').trim().toUpperCase() === targetClientName
+        )
+      : undefined;
     if (matchedStore) {
-      setSelectedClienteId(matchedStore.id);
-      setManualStoreName(matchedStore.nombre_comercial);
+      setSelectedClienteId(String(matchedStore.id ?? ''));
+      setManualStoreName(String(matchedStore.nombre_comercial ?? ''));
     } else {
       setSelectedClienteId('');
-      setManualStoreName(selectedDegustacion.cliente_nombre);
+      setManualStoreName(String(selectedDegustacion.cliente_nombre ?? ''));
     }
     if (selectedDegustacion.producto_resumen) {
-      setSelectedProductoNombre(selectedDegustacion.producto_resumen);
+      setSelectedProductoNombre(String(selectedDegustacion.producto_resumen));
     }
     if (selectedDegustacion.fecha) {
-      setFechaReporte(selectedDegustacion.fecha);
+      setFechaReporte(String(selectedDegustacion.fecha));
     }
-  }, [selectedDegustacion, bootstrap]);
+  }, [selectedDegustacion, bootstrap, safeTiendas]);
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex flex-col items-center justify-center p-6 gap-3">
+      <div
+        key="public-pdv-loading"
+        className="min-h-screen bg-[#09090b] text-white flex flex-col items-center justify-center p-6 gap-3"
+      >
         <Loader2 className="w-7 h-7 animate-spin text-red-500" />
         <p className="text-xs font-mono text-zinc-400">
           Validando enlace regional de punto de venta...
@@ -141,6 +174,7 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
   if (fatalError || !bootstrap) {
     return (
       <div
+        key="public-pdv-blocked"
         data-testid="public-pdv-blocked-screen"
         className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
       >
@@ -186,17 +220,16 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
     setSubmitError(null);
     setSubmitReceipt(null);
 
-    const storeObj = bootstrap.tiendas.find((t) => t.id === selectedClienteId) ?? null;
-    const promObj = bootstrap.promotoras.find((p) => p.id === selectedPromotoraId) ?? null;
-    const resolvedStoreName = (
+    const storeObj = safeTiendas.find((t) => t.id === selectedClienteId) ?? null;
+    const promObj = safePromotoras.find((p) => p.id === selectedPromotoraId) ?? null;
+    const resolvedStoreName = String(
       storeObj?.nombre_comercial ||
-      selectedDegustacion?.cliente_nombre ||
-      manualStoreName
+        selectedDegustacion?.cliente_nombre ||
+        manualStoreName ||
+        ''
     ).trim();
-    const resolvedProduct = (
-      selectedProductoNombre ||
-      selectedDegustacion?.producto_resumen ||
-      ''
+    const resolvedProduct = String(
+      selectedProductoNombre || selectedDegustacion?.producto_resumen || ''
     ).trim();
 
     if (!resolvedStoreName) {
@@ -259,6 +292,7 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
 
   return (
     <div
+      key="public-pdv-form"
       data-testid="public-token-pdv-view"
       className="min-h-screen bg-[#09090b] text-white font-sans pb-12"
     >
@@ -290,8 +324,8 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-zinc-400 truncate">
-                {bootstrap.tiendas.length} tiendas · {bootstrap.promotoras.length} promotoras ·{' '}
-                {bootstrap.degustacionesAutorizadas.length} degustaciones autorizadas
+                {safeTiendas.length} tiendas · {safePromotoras.length} promotoras ·{' '}
+                {safeDegustaciones.length} degustaciones autorizadas
               </p>
             </div>
           </div>
@@ -360,7 +394,7 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
               className="w-full rounded-xl bg-zinc-900 border border-white/10 px-3 py-2.5 text-xs text-white focus:outline-none focus:border-red-500"
             >
               <option value="">— Seleccionar degustación autorizada (o reporte directo PDV) —</option>
-              {bootstrap.degustacionesAutorizadas.map((d) => (
+              {safeDegustaciones.map((d) => (
                 <option key={d.degustacion_id} value={d.degustacion_id}>
                   {d.fecha} · {d.cliente_nombre} · {d.producto_resumen} ({d.turno})
                 </option>
@@ -378,11 +412,11 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
                 data-testid="select-pdv-promotora"
                 value={selectedPromotoraId}
                 onChange={(e) => setSelectedPromotoraId(e.target.value)}
-                required={bootstrap.promotoras.length > 0}
+                required={safePromotoras.length > 0}
                 className="w-full rounded-xl bg-zinc-900 border border-white/10 px-3 py-2.5 text-xs text-white focus:outline-none focus:border-red-500"
               >
                 <option value="">Seleccionar promotora...</option>
-                {bootstrap.promotoras.map((p) => (
+                {safePromotoras.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.nombre_completo} ({p.categoria})
                   </option>
@@ -400,8 +434,8 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
                 value={selectedClienteId}
                 onChange={(e) => {
                   setSelectedClienteId(e.target.value);
-                  const hit = bootstrap.tiendas.find((t) => t.id === e.target.value);
-                  if (hit) setManualStoreName(hit.nombre_comercial);
+                  const hit = safeTiendas.find((t) => t.id === e.target.value);
+                  if (hit) setManualStoreName(String(hit.nombre_comercial ?? ''));
                 }}
                 required={!selectedDegustacion}
                 className="w-full rounded-xl bg-zinc-900 border border-white/10 px-3 py-2.5 text-xs text-white focus:outline-none focus:border-red-500"
@@ -411,7 +445,7 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
                     ? `${selectedDegustacion.cliente_nombre} (Desde autorización)`
                     : 'Seleccionar tienda...'}
                 </option>
-                {bootstrap.tiendas.map((t) => (
+                {safeTiendas.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.nombre_comercial}
                     {t.ciudad ? ` — ${t.ciudad}` : ''}
@@ -428,8 +462,8 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
             </label>
             {(() => {
               const sourceProds =
-                bootstrap.productos.length > 0
-                  ? bootstrap.productos
+                safeProductos.length > 0
+                  ? safeProductos
                   : OFFICIAL_TRADE_PRODUCTS_MAESTROS.map((p) => ({
                       id: p.id,
                       codigo: p.codigo,
@@ -443,8 +477,8 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
                 !sourceProds.some((p) => p.nombre === selectedDegustacion.producto_resumen)
                   ? [
                       {
-                        value: selectedDegustacion.producto_resumen,
-                        label: selectedDegustacion.producto_resumen,
+                        value: String(selectedDegustacion.producto_resumen),
+                        label: String(selectedDegustacion.producto_resumen),
                         sublabel: 'Producto de la degustación asignada',
                         badge: 'ASIGNADO',
                       },
@@ -453,9 +487,10 @@ export const PublicTokenPdvView: React.FC<PublicTokenPdvViewProps> = ({
                 ...sourceProds.map((prod) => {
                   const rawCode = String(prod.codigo || '').trim();
                   const unpadded = rawCode.replace(/^0+/, '');
+                  const prodName = String(prod.nombre || rawCode || 'Producto').trim();
                   return {
-                    value: prod.nombre,
-                    label: prod.nombre,
+                    value: prodName,
+                    label: prodName,
                     sublabel: [rawCode, prod.categoria, prod.marca].filter(Boolean).join(' • ') || undefined,
                     badge: prod.unidad_medida || undefined,
                     keywords: `${rawCode} ${unpadded} ${prod.categoria ?? ''} ${prod.marca ?? ''}`,

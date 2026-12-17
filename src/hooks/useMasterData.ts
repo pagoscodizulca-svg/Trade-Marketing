@@ -18,6 +18,11 @@ import {
   getMasterDataSupabaseClient,
   isMasterDataSupabaseConfigured,
 } from '../services/supabaseClient';
+import {
+  createUniqueRealtimeTopic,
+  runRealtimeSubscriptionSafely,
+  safeRemoveSupabaseChannel,
+} from '../utils/supabaseRealtimeSafe';
 import type {
   CadenaComercial,
   ClienteConVendedor,
@@ -227,7 +232,7 @@ export function useMasterData(options: UseMasterDataOptions = {}): UseMasterData
       return;
     }
 
-    const client = getMasterDataSupabaseClient();
+    let activeClient: ReturnType<typeof getMasterDataSupabaseClient> | null = null;
     const programarRefresco = () => {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
@@ -237,25 +242,29 @@ export function useMasterData(options: UseMasterDataOptions = {}): UseMasterData
       }, 450);
     };
 
-    const channel = client
-      .channel('master-data-trade-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'vendedores' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'Vendedores' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'Clientes' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cadenas_comerciales' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'zonas' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'regiones' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'supervisores' }, programarRefresco)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'promotoras' }, programarRefresco)
-      .subscribe();
+    const channel = runRealtimeSubscriptionSafely(() => {
+      const client = getMasterDataSupabaseClient();
+      activeClient = client;
+      return client
+        .channel(createUniqueRealtimeTopic('master-data-trade-sync'))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'vendedores' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'Vendedores' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'Clientes' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'cadenas_comerciales' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'zonas' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'regiones' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'supervisores' }, programarRefresco)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'promotoras' }, programarRefresco)
+        .subscribe();
+    });
 
     return () => {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
       }
-      void client.removeChannel(channel);
+      safeRemoveSupabaseChannel(activeClient, channel);
     };
   }, [deshabilitado, suscribirCambiosRealtime]);
 

@@ -92,8 +92,10 @@ import type { EjecucionPdvInput } from '../../types/degustacionesPipeline';
 import {
   getSupabaseClient,
   isSupabaseConfigured,
+  setActiveClientSucursalHeader,
   SUPABASE_NOT_CONFIGURED_MESSAGE,
 } from '../../services/supabaseClient';
+import { normalizeCanonicalSucursal } from '../../utils/regionalSyncClassifier';
 import type { RutaPromotoraRecord } from '../../types/degustacionesPipeline';
 import { getCaracasTodayYmd } from '../../utils/caracasWeekCycle';
 import {
@@ -180,7 +182,11 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
   initialProfile = null,
   initialRoutes = null,
 }) => {
-  const [authChecking, setAuthChecking] = useState<boolean>(() => !initialProfile);
+  const publicPdvToken =
+    typeof window !== 'undefined' ? extractPublicPdvTokenFromSearch(window.location.search) : null;
+  const [authChecking, setAuthChecking] = useState<boolean>(
+    () => !initialProfile && !publicPdvToken
+  );
   const [profile, setProfile] = useState<VerifiedAuthProfile | null>(() => initialProfile);
   const [shiftSessionState, setShiftSessionState] = useState<StoredPortalShiftSession | null>(null);
   const [shiftRoutes, setShiftRoutes] = useState<RutaPromotoraRecord[]>([]);
@@ -283,12 +289,29 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     }
     let active = true;
     const fallback = buildFallbackPromotoraContext(profile);
+    if (!initialProfile) {
+      if (isSuperAdminProfile(profile)) {
+        setActiveClientSucursalHeader(null);
+      } else {
+        const headerSucursal: OperativeSucursal | null = isOperativeSucursal(profile.sucursal)
+          ? profile.sucursal
+          : profile.canonicalSucursal === 'CENTRO'
+            ? 'CENTRO'
+            : profile.canonicalSucursal === 'OCCIDENTE'
+              ? 'ZULIA'
+              : fallback.sucursal;
+        setActiveClientSucursalHeader(headerSucursal);
+      }
+    }
     setPortalContext((prev) => (prev?.authUserId === profile.userId ? prev : fallback));
 
     void resolvePortalPromotoraContext(profile)
       .then((resolved) => {
         if (!active) return;
         setPortalContext(resolved);
+        if (!initialProfile && !resolved.isManagerOrAdmin) {
+          setActiveClientSucursalHeader(resolved.region === 'Valencia' ? 'CENTRO' : 'ZULIA');
+        }
         const regionScope = resolved.isManagerOrAdmin ? 'TODAS' : resolved.region;
         return Promise.all([
           fetchPortalClientsCatalog(regionScope),
@@ -307,7 +330,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     return () => {
       active = false;
     };
-  }, [profile]);
+  }, [initialProfile, profile]);
 
   // Candados síncronos contra envíos múltiples y carreras de sesión en dispositivos móviles (iOS Safari)
   const inFlightLoginRef = useRef<boolean>(false);
@@ -350,16 +373,22 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
         setShiftSessionState(storedRecord);
         setShiftRoutes(bootRoutes);
         setGeofenceCatalog(
-          boot.clientes.map((c) => ({
-            id: c.id,
-            codigoCliente: c.codigo_cliente,
-            nombreComercial: c.nombre_comercial,
-            latitud: typeof c.latitud === 'number' ? c.latitud : null,
-            longitud: typeof c.longitud === 'number' ? c.longitud : null,
-            radioGeocercaM: typeof c.radio_geocerca_m === 'number' ? c.radio_geocerca_m : 150,
-          }))
+          (Array.isArray(boot.clientes) ? boot.clientes : [])
+            .filter((c): c is NonNullable<typeof c> => Boolean(c && typeof c === 'object'))
+            .map((c) => ({
+              id: String(c.id ?? ''),
+              codigoCliente: String(c.codigo_cliente ?? '').trim(),
+              nombreComercial: String(c.nombre_comercial ?? '').trim(),
+              latitud: typeof c.latitud === 'number' && Number.isFinite(c.latitud) ? c.latitud : null,
+              longitud:
+                typeof c.longitud === 'number' && Number.isFinite(c.longitud) ? c.longitud : null,
+              radioGeocercaM:
+                typeof c.radio_geocerca_m === 'number' && Number.isFinite(c.radio_geocerca_m)
+                  ? c.radio_geocerca_m
+                  : 150,
+            }))
         );
-        setCachedProductsCount(boot.productos.length);
+        setCachedProductsCount(Array.isArray(boot.productos) ? boot.productos.length : 0);
         setShiftSyncedAt(boot.syncedAt);
         setActionError(null);
         return true;
@@ -396,7 +425,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
 
   // Verificación criptográfica de Enlace Dinámico (`?t=...`) O sesión Supabase Auth
   useEffect(() => {
-    if (initialProfile) {
+    if (initialProfile || publicPdvToken) {
       return;
     }
     let active = true;
@@ -461,16 +490,23 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
           setShiftSessionState(storedShift);
           setShiftRoutes(snap.routes);
           setGeofenceCatalog(
-            snap.clients.map((c) => ({
-              id: c.id,
-              codigoCliente: c.codigo_cliente,
-              nombreComercial: c.nombre_comercial,
-              latitud: typeof c.latitud === 'number' ? c.latitud : null,
-              longitud: typeof c.longitud === 'number' ? c.longitud : null,
-              radioGeocercaM: typeof c.radio_geocerca_m === 'number' ? c.radio_geocerca_m : 150,
-            }))
+            (Array.isArray(snap.clients) ? snap.clients : [])
+              .filter((c): c is NonNullable<typeof c> => Boolean(c && typeof c === 'object'))
+              .map((c) => ({
+                id: String(c.id ?? ''),
+                codigoCliente: String(c.codigo_cliente ?? '').trim(),
+                nombreComercial: String(c.nombre_comercial ?? '').trim(),
+                latitud:
+                  typeof c.latitud === 'number' && Number.isFinite(c.latitud) ? c.latitud : null,
+                longitud:
+                  typeof c.longitud === 'number' && Number.isFinite(c.longitud) ? c.longitud : null,
+                radioGeocercaM:
+                  typeof c.radio_geocerca_m === 'number' && Number.isFinite(c.radio_geocerca_m)
+                    ? c.radio_geocerca_m
+                    : 150,
+              }))
           );
-          setCachedProductsCount(snap.products.length);
+          setCachedProductsCount(Array.isArray(snap.products) ? snap.products.length : 0);
           setShiftSyncedAt(snap.syncedAtIso);
           setAuthChecking(false);
           if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -505,7 +541,11 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
         }
 
         if (authenticatedUserIdRef.current === activeSession.user.id) {
-          client.realtime.setAuth(activeSession.access_token);
+          try {
+            client.realtime.setAuth(activeSession.access_token);
+          } catch {
+            /* degradación segura si WebSocket no está disponible */
+          }
           return;
         }
 
@@ -546,116 +586,136 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     }
 
     let authEventSeq = 0;
-    const client = getSupabaseClient();
-    // Diferir verificación asíncrona fuera del frame síncrono de onAuthStateChange (evita deadlock WebKit/iOS)
-    const { data: listener } = client.auth.onAuthStateChange((event, session) => {
-      if (!active || inFlightLoginRef.current) return;
-      const mySeq = ++authEventSeq;
+    let authSubscription: { unsubscribe: () => void } | null = null;
+    try {
+      const client = getSupabaseClient();
+      // Diferir verificación asíncrona fuera del frame síncrono de onAuthStateChange (evita deadlock WebKit/iOS)
+      const { data: listener } = client.auth.onAuthStateChange((event, session) => {
+        if (!active || inFlightLoginRef.current) return;
+        const mySeq = ++authEventSeq;
 
-      // 1. `INITIAL_SESSION` vacío nunca debe expulsar una sesión ya verificada en este tab
-      if (event === 'INITIAL_SESSION' && !session) {
-        if (!authenticatedUserIdRef.current) {
-          setProfile(null);
+        // 1. `INITIAL_SESSION` vacío nunca debe expulsar una sesión ya verificada en este tab
+        if (event === 'INITIAL_SESSION' && !session) {
+          if (!authenticatedUserIdRef.current) {
+            setProfile(null);
+          }
+          setAuthChecking(false);
+          return;
         }
-        setAuthChecking(false);
-        return;
-      }
 
-      // 2. Cierre de sesión (`SIGNED_OUT` o sin sesión): si fue un cierre inesperado en iPhone
-      //    (p. ej. carrera de un refresh antiguo previo al login), confirmar contra almacenamiento
-      //    real antes de expulsar a la promotora del portal.
-      if (event === 'SIGNED_OUT' || !session) {
-        const expectedUserId = authenticatedUserIdRef.current;
-        if (manualSignOutRef.current || !expectedUserId) {
-          authenticatedUserIdRef.current = null;
-          setProfile(null);
+        // 2. Cierre de sesión (`SIGNED_OUT` o sin sesión): si fue un cierre inesperado en iPhone
+        //    (p. ej. carrera de un refresh antiguo previo al login), confirmar contra almacenamiento
+        //    real antes de expulsar a la promotora del portal.
+        if (event === 'SIGNED_OUT' || !session) {
+          const expectedUserId = authenticatedUserIdRef.current;
+          if (manualSignOutRef.current || !expectedUserId) {
+            authenticatedUserIdRef.current = null;
+            setProfile(null);
+            setAuthChecking(false);
+            return;
+          }
+
+          window.setTimeout(() => {
+            if (!active || inFlightLoginRef.current) return;
+            void client.auth
+              .getSession()
+              .then(({ data }) => {
+                if (!active || inFlightLoginRef.current) return;
+                const liveSession = data?.session ?? null;
+                if (liveSession?.access_token && liveSession.user?.id === expectedUserId) {
+                  // Falsa alarma de evento rezagado: la sesión activa sigue intacta en almacenamiento
+                  try {
+                    client.realtime.setAuth(liveSession.access_token);
+                  } catch {
+                    /* ignore */
+                  }
+                  setAuthChecking(false);
+                  return;
+                }
+                authenticatedUserIdRef.current = null;
+                setProfile(null);
+                setAuthChecking(false);
+                if (!manualSignOutRef.current) {
+                  setLoginError((prev) =>
+                    prev || 'Tu sesión expiró o se cerró en el dispositivo. Ingresa nuevamente.'
+                  );
+                }
+              })
+              .catch(() => {
+                if (!active || inFlightLoginRef.current) return;
+                authenticatedUserIdRef.current = null;
+                setProfile(null);
+                setAuthChecking(false);
+              });
+          }, 0);
+          return;
+        }
+
+        // 3. Misma promotora ya verificada (`SIGNED_IN` eco, `TOKEN_REFRESHED`, `USER_UPDATED`):
+        //    renovar JWT de Realtime sin re-ejecutar verificación destructiva ni desmontar la vista.
+        if (authenticatedUserIdRef.current && authenticatedUserIdRef.current === session.user.id) {
+          try {
+            client.realtime.setAuth(session.access_token);
+          } catch {
+            /* ignore */
+          }
           setAuthChecking(false);
           return;
         }
 
         window.setTimeout(() => {
-          if (!active || inFlightLoginRef.current) return;
-          void client.auth
-            .getSession()
-            .then(({ data }) => {
+          if (!active || inFlightLoginRef.current || mySeq !== authEventSeq) return;
+          const verifyingUserId = session.user.id;
+          void verifyActivePromotoraPortalAccess(session)
+            .then(({ profile: verified, unauthorizedReason }) => {
               if (!active || inFlightLoginRef.current) return;
-              const liveSession = data?.session ?? null;
-              if (liveSession?.access_token && liveSession.user?.id === expectedUserId) {
-                // Falsa alarma de evento rezagado: la sesión activa sigue intacta en almacenamiento
-                client.realtime.setAuth(liveSession.access_token);
+              if (!verified) {
+                // Jamás silenciar `unauthorizedReason` aunque `signOutSupabaseSession()` haya incrementado `authEventSeq`
+                if (
+                  authenticatedUserIdRef.current &&
+                  authenticatedUserIdRef.current !== verifyingUserId
+                ) {
+                  return;
+                }
+                authenticatedUserIdRef.current = null;
+                setProfile(null);
+                if (unauthorizedReason) {
+                  setLoginError(unauthorizedReason);
+                }
                 setAuthChecking(false);
                 return;
               }
-              authenticatedUserIdRef.current = null;
-              setProfile(null);
-              setAuthChecking(false);
-              if (!manualSignOutRef.current) {
-                setLoginError((prev) =>
-                  prev || 'Tu sesión expiró o se cerró en el dispositivo. Ingresa nuevamente.'
-                );
-              }
-            })
-            .catch(() => {
-              if (!active || inFlightLoginRef.current) return;
-              authenticatedUserIdRef.current = null;
-              setProfile(null);
-              setAuthChecking(false);
-            });
-        }, 0);
-        return;
-      }
-
-      // 3. Misma promotora ya verificada (`SIGNED_IN` eco, `TOKEN_REFRESHED`, `USER_UPDATED`):
-      //    renovar JWT de Realtime sin re-ejecutar verificación destructiva ni desmontar la vista.
-      if (authenticatedUserIdRef.current && authenticatedUserIdRef.current === session.user.id) {
-        client.realtime.setAuth(session.access_token);
-        setAuthChecking(false);
-        return;
-      }
-
-      window.setTimeout(() => {
-        if (!active || inFlightLoginRef.current || mySeq !== authEventSeq) return;
-        const verifyingUserId = session.user.id;
-        void verifyActivePromotoraPortalAccess(session)
-          .then(({ profile: verified, unauthorizedReason }) => {
-            if (!active || inFlightLoginRef.current) return;
-            if (!verified) {
-              // Jamás silenciar `unauthorizedReason` aunque `signOutSupabaseSession()` haya incrementado `authEventSeq`
-              if (
-                authenticatedUserIdRef.current &&
-                authenticatedUserIdRef.current !== verifyingUserId
-              ) {
-                return;
-              }
-              authenticatedUserIdRef.current = null;
-              setProfile(null);
+              if (mySeq !== authEventSeq) return;
+              authenticatedUserIdRef.current = verified.userId;
+              setProfile(verified);
               if (unauthorizedReason) {
                 setLoginError(unauthorizedReason);
               }
-              setAuthChecking(false);
-              return;
-            }
-            if (mySeq !== authEventSeq) return;
-            authenticatedUserIdRef.current = verified.userId;
-            setProfile(verified);
-            if (unauthorizedReason) {
-              setLoginError(unauthorizedReason);
-            }
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            if (active && mySeq === authEventSeq) {
-              setAuthChecking(false);
-            }
-          });
-      }, 0);
-    });
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (active && mySeq === authEventSeq) {
+                setAuthChecking(false);
+              }
+            });
+        }, 0);
+      });
+      authSubscription = listener?.subscription ?? null;
+    } catch {
+      if (active) {
+        setAuthChecking(false);
+      }
+    }
 
     return () => {
       active = false;
-      listener.subscription.unsubscribe();
+      try {
+        authSubscription?.unsubscribe();
+      } catch {
+        /* ignore */
+      }
     };
-  }, [hydrateShiftBootstrap, initialProfile]);
+  }, [hydrateShiftBootstrap, initialProfile, publicPdvToken]);
 
   const isSuperAdminMode = !shiftSessionState && isSuperAdminProfile(profile);
   const allowGeofenceBypass = !shiftSessionState && canBypassFieldGeofence(profile);
@@ -679,6 +739,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     profile: shiftSessionState || initialProfile ? null : profile,
     supervisorFilterPromotoraId: null,
     onLiveBanner: showBanner,
+    enabled: !publicPdvToken,
   });
 
   // Persistir instantánea offline también en sesiones Auth estándar
@@ -772,7 +833,15 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
           const rowSuc = String((r as { sucursal?: unknown }).sucursal || '')
             .trim()
             .toUpperCase();
-          if (rowSuc && rowSuc !== supervisionSucursal) return false;
+          if (rowSuc) {
+            const rowCanonical = normalizeCanonicalSucursal(rowSuc);
+            const filterCanonical = normalizeCanonicalSucursal(supervisionSucursal);
+            const matchesDirect = rowSuc === supervisionSucursal;
+            const matchesCanonical = Boolean(
+              rowCanonical && filterCanonical && rowCanonical === filterCanonical
+            );
+            if (!matchesDirect && !matchesCanonical) return false;
+          }
         }
         if (supervisionPromotora !== 'TODAS') {
           const rowKey = String(r.promotora_id || r.promotora_email || r.promotora_nombre || '').trim();
@@ -894,7 +963,7 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
   }, []);
 
   const offlineSync = useOfflineSync({
-    enabled: Boolean(profile || shiftSessionState),
+    enabled: !publicPdvToken && Boolean(profile || shiftSessionState),
     shiftExpiresAtIso: shiftSessionState?.session.expires_at ?? null,
     executeAction: async (action) => {
       if (shiftSessionState) {
@@ -1365,9 +1434,34 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     );
   };
 
+  const incidenciaPdvOptions = useMemo(
+    () =>
+      activeRoutesList.map((r) => ({
+        id: matchRutaPdvGeofence(r, geofenceCatalog)?.id ?? null,
+        nombre: String(r.cliente_nombre ?? ''),
+      })),
+    [activeRoutesList, geofenceCatalog]
+  );
+
+  if (publicPdvToken) {
+    return (
+      <ErrorBoundary
+        key="portal-public-pdv"
+        variant="section"
+        sectionId="portal-public-pdv"
+        sectionLabel="Reporte Público PDV"
+      >
+        <PublicTokenPdvView token={publicPdvToken} />
+      </ErrorBoundary>
+    );
+  }
+
   if (!isSupabaseConfigured && !shiftSessionState && !authChecking && !initialProfile) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4">
+      <div
+        key="portal-unconfigured"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
+      >
         <div className="max-w-md w-full rounded-2xl bg-zinc-950 border border-red-500/35 p-6 text-center space-y-3">
           <AlertTriangle className="w-10 h-10 text-red-500 mx-auto" />
           <h1 className="text-lg font-extrabold">
@@ -1389,15 +1483,12 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     );
   }
 
-  const publicPdvToken =
-    typeof window !== 'undefined' ? extractPublicPdvTokenFromSearch(window.location.search) : null;
-  if (publicPdvToken) {
-    return <PublicTokenPdvView token={publicPdvToken} />;
-  }
-
   if (authChecking) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4">
+      <div
+        key="portal-auth-checking"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
+      >
         <div className="flex flex-col items-center gap-4 text-center">
           <div className="w-16 h-16 rounded-2xl bg-white p-2 flex items-center justify-center shadow-[0_6px_28px_rgba(220,38,38,0.3)] border border-white/90">
             <img
@@ -1418,7 +1509,10 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
   // 1. Pantalla Minimalista de Login Exclusivo (Solo Correo Electrónico y Contraseña)
   if (!profile && !shiftSessionState) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center px-4 py-8 font-sans selection:bg-red-600 selection:text-white">
+      <div
+        key="portal-login"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center px-4 py-8 font-sans selection:bg-red-600 selection:text-white"
+      >
         <div className="w-full max-w-sm rounded-2xl bg-zinc-950 border border-white/15 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.9)] p-6 sm:p-8 space-y-6">
           {/* Encabezado limpio de identificación del Portal de Promotoras */}
           <div className="flex flex-col items-center text-center space-y-3">
@@ -1576,7 +1670,10 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     };
 
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center px-4 py-8 font-sans selection:bg-red-600 selection:text-white">
+      <div
+        key="portal-password-change"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center px-4 py-8 font-sans selection:bg-red-600 selection:text-white"
+      >
         <div className="w-full max-w-sm rounded-2xl bg-zinc-950 border border-white/15 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.9)] p-6 sm:p-8 space-y-6">
           <div className="flex flex-col items-center text-center space-y-3">
             <div className="w-14 h-14 rounded-2xl bg-white p-2 flex items-center justify-center shadow-[0_4px_20px_rgba(220,38,38,0.28)] border border-white/90">
@@ -1699,13 +1796,17 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
     ? shiftSessionState.session.sucursal
     : isOperativeSucursal(profile?.sucursal)
       ? profile.sucursal
-      : isSuperAdminMode
-        ? isOperativeSucursal((incidenciaRutaTarget as { sucursal?: unknown } | null)?.sucursal)
-          ? ((incidenciaRutaTarget as { sucursal?: OperativeSucursal }).sucursal ?? 'ZULIA')
-          : supervisionSucursal !== 'TODAS'
-            ? supervisionSucursal
-            : 'ZULIA'
-        : null;
+      : profile?.canonicalSucursal === 'CENTRO'
+        ? 'CENTRO'
+        : profile?.canonicalSucursal === 'OCCIDENTE'
+          ? 'ZULIA'
+          : isSuperAdminMode
+            ? isOperativeSucursal((incidenciaRutaTarget as { sucursal?: unknown } | null)?.sucursal)
+              ? ((incidenciaRutaTarget as { sucursal?: OperativeSucursal }).sucursal ?? 'ZULIA')
+              : supervisionSucursal !== 'TODAS'
+                ? supervisionSucursal
+                : 'ZULIA'
+            : null;
   const effectiveLastSyncedAt = shiftSessionState ? shiftSyncedAt : lastSyncedAt;
   const effectiveIsRefreshing = shiftSessionState ? shiftRefreshing : isRefreshing;
   const effectiveIsLoading = shiftSessionState
@@ -1723,13 +1824,22 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
 
   // 1b. Fail-closed: usuario regional autenticado sin región asignada -> 0 datos expuestos
   if (!shiftSessionState && profile && !hasAssignedRegionalScope(profile)) {
-    return <UnassignedRegionGate profile={profile} onSignOut={handleSignOut} />;
+    return (
+      <UnassignedRegionGate
+        key="portal-unassigned-region"
+        profile={profile}
+        onSignOut={handleSignOut}
+      />
+    );
   }
 
   const resolvedPortalContext: PortalPromotoraContext = (() => {
     if (portalContext) return portalContext;
     if (profile) return buildFallbackPromotoraContext(profile);
-    const shiftSucursal = shiftSessionState?.session.sucursal === 'VALENCIA' ? 'VALENCIA' : 'ZULIA';
+    const shiftCanonical = normalizeCanonicalSucursal(
+      shiftSessionState?.session.sucursal ?? shiftSessionState?.session.region_nombre
+    );
+    const shiftSucursal = shiftCanonical === 'CENTRO' ? 'VALENCIA' : 'ZULIA';
     const shiftRegion = shiftSucursal === 'VALENCIA' ? 'Valencia' : 'Occidente';
     return {
       promotoraId: shiftSessionState?.session.personal_id || 'shift-user',
@@ -1766,7 +1876,10 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
 
   // 2. Vista Operativa Unificada Mobile-First (Paridad 100% con /portal/ruta de codizulca-dashboard-4)
   return (
-    <div className="min-h-screen bg-[#000000] text-white flex flex-col font-sans selection:bg-red-600 selection:text-white">
+    <div
+      key="portal-authenticated-shell"
+      className="min-h-screen bg-[#000000] text-white flex flex-col font-sans selection:bg-red-600 selection:text-white"
+    >
       {/* Header Sticky Mobile-First */}
       <header className="sticky top-0 z-40 bg-[#0d0d0d]/95 backdrop-blur-xl border-b border-[#262626] px-3 py-2.5">
         <div className="max-w-[512px] mx-auto flex items-center justify-between gap-2">
@@ -2171,6 +2284,14 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
         </ErrorBoundary>
       </main>
 
+      <ErrorBoundary
+        variant="section"
+        resetKey={executionTarget?.id ?? 'closed'}
+        sectionId="portal-execution-modal"
+        sectionLabel="Cierre de Degustación"
+        onNavigateSafe={() => setExecutionTarget(null)}
+        safeNavLabel="Cerrar formulario"
+      >
       {executionTarget && (
         <div
           className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-3"
@@ -2301,32 +2422,42 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
           </form>
         </div>
       )}
+      </ErrorBoundary>
 
-      <IncidenciaQuickModal
-        isOpen={incidenciaModalOpen}
-        onClose={() => {
+      <ErrorBoundary
+        variant="section"
+        resetKey={incidenciaModalOpen ? 'open' : 'closed'}
+        sectionId="portal-incidencia-modal"
+        sectionLabel="Reporte de Incidencias"
+        onNavigateSafe={() => {
           setIncidenciaModalOpen(false);
           setIncidenciaRutaTarget(null);
         }}
-        defaultPdvNombre={incidenciaRutaTarget?.cliente_nombre || ''}
-        defaultClienteId={
-          incidenciaRutaTarget
-            ? (matchRutaPdvGeofence(incidenciaRutaTarget, geofenceCatalog)?.id ?? null)
-            : null
-        }
-        defaultRutaId={incidenciaRutaTarget?.id ?? null}
-        pdvOptions={activeRoutesList.map((r) => ({
-          id: matchRutaPdvGeofence(r, geofenceCatalog)?.id ?? null,
-          nombre: r.cliente_nombre,
-        }))}
-        sucursal={activePortalSucursal}
-        reportadoPorNombre={activeDisplayName}
-        shiftToken={shiftSessionState?.token ?? null}
-        onSuccess={(res) => {
-          showBanner(res.message);
-          void refreshPending();
-        }}
-      />
+        safeNavLabel="Cerrar modal"
+      >
+        <IncidenciaQuickModal
+          isOpen={incidenciaModalOpen}
+          onClose={() => {
+            setIncidenciaModalOpen(false);
+            setIncidenciaRutaTarget(null);
+          }}
+          defaultPdvNombre={incidenciaRutaTarget?.cliente_nombre || ''}
+          defaultClienteId={
+            incidenciaRutaTarget
+              ? (matchRutaPdvGeofence(incidenciaRutaTarget, geofenceCatalog)?.id ?? null)
+              : null
+          }
+          defaultRutaId={incidenciaRutaTarget?.id ?? null}
+          pdvOptions={incidenciaPdvOptions}
+          sucursal={activePortalSucursal}
+          reportadoPorNombre={activeDisplayName}
+          shiftToken={shiftSessionState?.token ?? null}
+          onSuccess={(res) => {
+            showBanner(res.message);
+            void refreshPending();
+          }}
+        />
+      </ErrorBoundary>
     </div>
   );
 };

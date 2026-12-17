@@ -284,21 +284,29 @@ export async function fetchPortalPdvGeofences(): Promise<PortalPdvGeofenceRef[]>
 }
 
 export function matchRutaPdvGeofence(
-  ruta: Pick<RutaPromotoraRecord, 'cliente_codigo' | 'cliente_nombre'>,
-  catalog: PortalPdvGeofenceRef[]
+  ruta: Pick<RutaPromotoraRecord, 'cliente_codigo' | 'cliente_nombre'> | null | undefined,
+  catalog: PortalPdvGeofenceRef[] | null | undefined
 ): PortalPdvGeofenceRef | null {
-  const codeNorm = String(ruta.cliente_codigo || '').trim().toUpperCase();
+  if (!ruta || !Array.isArray(catalog) || catalog.length === 0) {
+    return null;
+  }
+
+  const codeNorm = String(ruta.cliente_codigo ?? '').trim().toUpperCase();
   if (codeNorm) {
     const byCode = catalog.find(
-      (c) => c.codigoCliente && c.codigoCliente.toUpperCase() === codeNorm
+      (c) =>
+        Boolean(c) &&
+        String(c.codigoCliente ?? '').trim().toUpperCase() === codeNorm
     );
     if (byCode) return byCode;
   }
 
-  const nameNorm = String(ruta.cliente_nombre || '').trim().toLowerCase();
+  const nameNorm = String(ruta.cliente_nombre ?? '').trim().toLowerCase();
   if (nameNorm) {
     const byName = catalog.find(
-      (c) => c.nombreComercial && c.nombreComercial.toLowerCase() === nameNorm
+      (c) =>
+        Boolean(c) &&
+        String(c.nombreComercial ?? '').trim().toLowerCase() === nameNorm
     );
     if (byName) return byName;
   }

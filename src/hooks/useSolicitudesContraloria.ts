@@ -5,6 +5,11 @@ import {
 } from '../types';
 import { getSupabaseRealtimeClient } from '../services/supabaseClient';
 import {
+  createUniqueRealtimeTopic,
+  runRealtimeSubscriptionSafely,
+  safeRemoveSupabaseChannel,
+} from '../utils/supabaseRealtimeSafe';
+import {
   computeNextSolicitudCorrelativeCode,
   createSolicitudContraloriaInSupabase,
   fetchSolicitudesContraloriaFromSupabase,
@@ -100,64 +105,70 @@ export function useSolicitudesContraloria(
     // Sin credenciales no hay canal en tiempo real; el error se reporta en la carga inicial.
     if (!client) return;
 
-    const channel = client
-      .channel('codizulca-solicitudes-contraloria-realtime')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'surveys',
-          filter: `type=eq.${SOLICITUD_SURVEY_TYPE}`,
-        },
-        (payload) => {
-          if (payload.eventType === 'DELETE') {
-            const oldId = (payload.old as { id?: string } | null)?.id;
-            if (oldId) {
-              setSolicitudes((prev) => {
-                const next = prev.filter((s) => s.id !== oldId);
-                return next;
-              });
+    const channel = runRealtimeSubscriptionSafely(
+      () =>
+        client
+          .channel(createUniqueRealtimeTopic('codizulca-solicitudes-contraloria-realtime'))
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'surveys',
+              filter: `type=eq.${SOLICITUD_SURVEY_TYPE}`,
+            },
+            (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const oldId = (payload.old as { id?: string } | null)?.id;
+                if (oldId) {
+                  setSolicitudes((prev) => {
+                    const next = prev.filter((s) => s.id !== oldId);
+                    return next;
+                  });
+                }
+                return;
+              }
+              const parsed = parseSurveyEnvelopeSolicitudRow(
+                payload.new as Record<string, unknown>
+              );
+              if (parsed) {
+                upsertSolicitudInState(parsed);
+              }
             }
-            return;
-          }
-          const parsed = parseSurveyEnvelopeSolicitudRow(
-            payload.new as Record<string, unknown>
-          );
-          if (parsed) {
-            upsertSolicitudInState(parsed);
-          }
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'solicitudes_contraloria',
-        },
-        (payload) => {
-          if (payload.eventType === 'DELETE') {
-            const oldId = (payload.old as { id?: string } | null)?.id;
-            if (oldId) {
-              setSolicitudes((prev) => {
-                const next = prev.filter((s) => s.id !== oldId);
-                return next;
-              });
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'solicitudes_contraloria',
+            },
+            (payload) => {
+              if (payload.eventType === 'DELETE') {
+                const oldId = (payload.old as { id?: string } | null)?.id;
+                if (oldId) {
+                  setSolicitudes((prev) => {
+                    const next = prev.filter((s) => s.id !== oldId);
+                    return next;
+                  });
+                }
+                return;
+              }
+              const parsed = parseDedicatedSolicitudRow(
+                payload.new as Record<string, unknown>
+              );
+              if (parsed) {
+                upsertSolicitudInState(parsed);
+              }
             }
-            return;
-          }
-          const parsed = parseDedicatedSolicitudRow(
-            payload.new as Record<string, unknown>
-          );
-          if (parsed) {
-            upsertSolicitudInState(parsed);
-          }
-        }
-      )
-      .subscribe((status) => {
-        setIsRealtimeConnected(status === 'SUBSCRIBED');
-      });
+          )
+          .subscribe((status) => {
+            setIsRealtimeConnected(status === 'SUBSCRIBED');
+          }),
+      () => {
+        setIsRealtimeConnected(false);
+      }
+    );
 
     const handleLocalEvent = (evt: Event) => {
       const custom = evt as CustomEvent<{
@@ -202,7 +213,7 @@ export function useSolicitudesContraloria(
           // ignore
         }
       }
-      void client.removeChannel(channel);
+      safeRemoveSupabaseChannel(client, channel);
     };
   }, [refreshSolicitudes, upsertSolicitudInState]);
 

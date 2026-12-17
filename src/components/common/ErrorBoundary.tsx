@@ -16,6 +16,16 @@ export type ClientUiErrorCategory =
   | 'NETWORK_ERROR'
   | 'RENDER_ERROR';
 
+export type ClientUiErrorCode =
+  | 'CHUNK_LOAD'
+  | 'DOM_RECONCILE'
+  | 'REALTIME_SUBSCRIBE'
+  | 'STORAGE_BLOCKED'
+  | 'TYPE_NULL_ACCESS'
+  | 'RANGE_INVALID'
+  | 'NETWORK_FETCH'
+  | 'UNKNOWN_RENDER';
+
 export interface ErrorBoundaryProps {
   children: React.ReactNode;
   onError?: (error: Error, info: React.ErrorInfo, errorId: string) => void;
@@ -54,6 +64,79 @@ export function sanitizeClientPathForTelemetry(rawPath: string): string {
   return (masked.startsWith('/') ? masked : `/${masked}`).slice(0, 120) || '/';
 }
 
+export function isDomReconcileError(error: unknown): boolean {
+  const errName = error instanceof Error ? String(error.name || '') : '';
+  const errMsg = error instanceof Error ? String(error.message || '') : String(error ?? '');
+  return (
+    /NotFoundError|HierarchyRequestError/i.test(errName) ||
+    /removeChild|insertBefore|not a child of this node|object can not be found here/i.test(errMsg)
+  );
+}
+
+export function classifyClientErrorCode(error: unknown): ClientUiErrorCode {
+  if (isChunkLoadErrorMessage(error)) return 'CHUNK_LOAD';
+  if (isDomReconcileError(error)) return 'DOM_RECONCILE';
+  const errName = error instanceof Error ? String(error.name || '') : '';
+  const errMsg = error instanceof Error ? String(error.message || '') : String(error ?? '');
+  if (/postgres_changes|after ['"]?subscribe\(\)|websocket not available|realtime/i.test(errMsg)) {
+    return 'REALTIME_SUBSCRIBE';
+  }
+  if (
+    /QuotaExceededError|SecurityError|InvalidStateError/i.test(errName) ||
+    /localStorage|sessionStorage|indexedDB|quota/i.test(errMsg)
+  ) {
+    return 'STORAGE_BLOCKED';
+  }
+  if (
+    /TypeError/i.test(errName) ||
+    /cannot read propert|undefined is not an object|null is not an object|is not a function/i.test(
+      errMsg
+    )
+  ) {
+    return 'TYPE_NULL_ACCESS';
+  }
+  if (/RangeError/i.test(errName)) return 'RANGE_INVALID';
+  if (/NetworkError|AbortError/i.test(errName) || /network|failed to fetch|load failed/i.test(errMsg)) {
+    return 'NETWORK_FETCH';
+  }
+  return 'UNKNOWN_RENDER';
+}
+
+export function sanitizeErrorNameForTelemetry(error: unknown): string | undefined {
+  const raw = error instanceof Error ? String(error.name || '').trim() : '';
+  if (!raw || !/^[A-Za-z][A-Za-z0-9_]{1,31}$/.test(raw)) return undefined;
+  return raw;
+}
+
+const IGNORED_STACK_COMPONENTS = new Set([
+  'ErrorBoundary',
+  'Suspense',
+  'Fragment',
+  'StrictMode',
+  'Anonymous',
+]);
+
+/**
+ * Extrae únicamente el nombre simbólico del primer componente React en `info.componentStack`
+ * (sin archivos, líneas, props ni texto libre), validado por allowlist estricto sin PII.
+ */
+export function extractComponentHintFromStack(componentStack?: string | null): string | undefined {
+  if (typeof componentStack !== 'string' || !componentStack.trim()) return undefined;
+  const lines = componentStack.split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match =
+      trimmed.match(/^(?:at|in)\s+([A-Z][A-Za-z0-9_]{1,47})\b/) ??
+      trimmed.match(/^([A-Z][A-Za-z0-9_]{1,47})@/);
+    const candidate = match?.[1];
+    if (candidate && !IGNORED_STACK_COMPONENTS.has(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 export function classifyClientError(error: unknown): ClientUiErrorCategory {
   if (isChunkLoadErrorMessage(error)) return 'CHUNK_LOAD';
   const errName = error instanceof Error ? String(error.name || '') : '';
@@ -72,6 +155,10 @@ export function classifyClientError(error: unknown): ClientUiErrorCategory {
 function recordClientErrorDiagnostics(params: {
   errorId: string;
   category: ClientUiErrorCategory;
+  errorCode: ClientUiErrorCode;
+  errorName?: string;
+  componentHint?: string;
+  autoRecovered?: boolean;
   isChunkError: boolean;
   sectionId: string;
   chunkName?: string;
@@ -85,6 +172,10 @@ function recordClientErrorDiagnostics(params: {
   const entry = {
     errorId: params.errorId,
     category: params.category,
+    errorCode: params.errorCode,
+    ...(params.errorName ? { errorName: params.errorName } : {}),
+    ...(params.componentHint ? { componentHint: params.componentHint } : {}),
+    ...(typeof params.autoRecovered === 'boolean' ? { autoRecovered: params.autoRecovered } : {}),
     routePath,
     section: params.sectionId,
     buildId,
@@ -134,6 +225,7 @@ function recordClientErrorDiagnostics(params: {
  */
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   private consecutiveFailures = 0;
+  private domAutoRecoveredOnce = false;
 
   state: ErrorBoundaryState = {
     hasError: false,
@@ -159,6 +251,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   componentDidUpdate(prevProps: ErrorBoundaryProps): void {
     if (prevProps.resetKey !== this.props.resetKey) {
       this.consecutiveFailures = 0;
+      this.domAutoRecoveredOnce = false;
       if (this.state.hasError) {
         this.setState((prev) => ({
           hasError: false,
@@ -175,26 +268,62 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     this.consecutiveFailures += 1;
     const isChunkError = isChunkLoadErrorMessage(error);
     const category = classifyClientError(error);
+    const errorCode = classifyClientErrorCode(error);
+    const errorName = sanitizeErrorNameForTelemetry(error);
+    const componentHint = extractComponentHintFromStack(info?.componentStack);
     const chunkName =
       error && typeof (error as { chunkName?: unknown }).chunkName === 'string'
         ? String((error as { chunkName?: string }).chunkName).slice(0, 48)
         : undefined;
+
+    const shouldAutoRecoverDom =
+      errorCode === 'DOM_RECONCILE' &&
+      !this.domAutoRecoveredOnce &&
+      this.consecutiveFailures === 1;
+
+    if (shouldAutoRecoverDom) {
+      this.domAutoRecoveredOnce = true;
+    }
 
     if (isChunkError && !this.state.isChunkError) {
       this.setState({ isChunkError: true });
     }
 
     // El detalle técnico va únicamente a la consola del navegador (jamás a la interfaz).
-    console.error('[ErrorBoundary]', this.state.errorId, category, error, info.componentStack);
+    console.error(
+      '[ErrorBoundary]',
+      this.state.errorId,
+      category,
+      errorCode,
+      componentHint ?? 'unknown',
+      error,
+      info?.componentStack
+    );
     this.props.onError?.(error, info, this.state.errorId);
 
     recordClientErrorDiagnostics({
       errorId: this.state.errorId,
       category,
+      errorCode,
+      errorName,
+      componentHint,
+      autoRecovered: shouldAutoRecoverDom,
       isChunkError,
       sectionId: this.props.sectionId || (this.props.variant === 'section' ? 'section' : 'global'),
       chunkName,
     });
+
+    if (shouldAutoRecoverDom) {
+      // Recuperación automática única ante mutación externa del DOM en iOS Safari (AutoFill / Translate)
+      this.setState((prev) => ({
+        hasError: false,
+        errorId: '',
+        isChunkError: false,
+        isReloading: false,
+        remountKey: prev.remountKey + 1,
+      }));
+      return;
+    }
 
     if (isChunkError) {
       void performCleanVersionReload({

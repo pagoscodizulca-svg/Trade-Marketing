@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import {
+  inferCanonicalSucursalFromText,
   normalizeRegionName,
   type AllowedRegionCode,
 } from '../utils/regionalSyncClassifier';
@@ -464,7 +465,16 @@ async function fetchImpulsosViaAdminClient(
     const idEnvio = cleanStr(a.id_envio, 64) || idImpu;
     const vend = a.id_vend ? vendById.get(String(a.id_vend)) : undefined;
     const clie = a.id_clie ? clieById.get(String(a.id_clie)) : undefined;
-    const region = clie?.region ?? vend?.region ?? null;
+    const region: AllowedRegionCode | null =
+      clie?.region ??
+      vend?.region ??
+      normalizeRegionName(a.sucursal ?? a.region) ??
+      inferCanonicalSucursalFromText(
+        [clie?.nomb, clie?.estado, vend?.sucuDesc, cleanStr(a.impu_obse, 300)]
+          .filter(Boolean)
+          .join(' ')
+      ) ??
+      null;
     const rawTipo = cleanStr(a.impu_tipo, 32).toUpperCase();
     const tipo: 'DEGUSTACION' | 'IMPULSO' = rawTipo === 'IMPULSO' ? 'IMPULSO' : 'DEGUSTACION';
     const rawEsta = cleanStr(a.impu_esta, 32).toUpperCase();
@@ -530,7 +540,21 @@ async function fetchImpulsosViaAuthenticatedRpc(
     const solic = (raw.solicitante && typeof raw.solicitante === 'object' ? raw.solicitante : {}) as Record<string, unknown>;
     const mot = (raw.motivo && typeof raw.motivo === 'object' ? raw.motivo : {}) as Record<string, unknown>;
     const estadoGeo = cleanStr(clie.estado, 80);
-    const region = normalizeRegionName(estadoGeo);
+    const region: AllowedRegionCode | null =
+      normalizeRegionName(
+        clie.region ?? clie.sucursal ?? estadoGeo ?? vend.region ?? vend.sucursal ?? raw.sucursal ?? raw.region
+      ) ??
+      inferCanonicalSucursalFromText(
+        [
+          cleanStr(clie.nombre, 180),
+          estadoGeo,
+          cleanStr(vend.sucursal, 80),
+          cleanStr(raw.obse, 300),
+        ]
+          .filter(Boolean)
+          .join(' ')
+      ) ??
+      null;
     const idEnvio = cleanStr(raw.id_envio, 64);
     const rawTipo = cleanStr(raw.tipo, 32).toUpperCase();
     const rawEsta = cleanStr(raw.estado, 32).toUpperCase();

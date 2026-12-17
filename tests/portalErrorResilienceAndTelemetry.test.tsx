@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Request, Response } from 'express';
@@ -11,6 +13,9 @@ import { isChunkLoadErrorMessage } from '../src/lib/appVersionGuard';
 import {
   ErrorBoundary,
   classifyClientError,
+  classifyClientErrorCode,
+  extractComponentHintFromStack,
+  isDomReconcileError,
   sanitizeClientPathForTelemetry,
 } from '../src/components/common/ErrorBoundary';
 import {
@@ -19,26 +24,57 @@ import {
   sanitizeClientRoutePath,
 } from '../src/server/clientErrorTelemetryHandler';
 import { createLogger } from '../src/server/logger';
-import { sortAndDeduplicateRutas } from '../src/services/promotoraRutaPortalService';
+import {
+  matchRutaPdvGeofence,
+  sortAndDeduplicateRutas,
+  type PortalPdvGeofenceRef,
+} from '../src/services/promotoraRutaPortalService';
 import { normalizePriceOcrResponseResult } from '../src/services/priceOcrService';
 import { normalizeShelfScanResponseResult } from '../src/services/shelfScanService';
-import { extractCaracasWallClockPartsUtc4Fallback } from '../src/utils/caracasWeekCycle';
+import {
+  extractCaracasWallClockPartsUtc4Fallback,
+  getCaracasTodayYmd as getCaracasWeekTodayYmd,
+} from '../src/utils/caracasWeekCycle';
+import {
+  getOfficialNowDate,
+  resetServerClockForTests,
+  setServerClockOffsetForTests,
+} from '../src/utils/serverCaracasClock';
+import {
+  createUniqueRealtimeTopic,
+  runRealtimeSubscriptionSafely,
+  safeRemoveSupabaseChannel,
+} from '../src/utils/supabaseRealtimeSafe';
+import { navigateTo } from '../src/utils/appRouter';
+import {
+  purgeAllSessionCaches,
+  sanitizeLegacyRegionalStorage,
+} from '../src/services/sessionCacheHygiene';
+import {
+  obtenerDatosPdvPorToken,
+  type PublicPdvBootstrapPayload,
+} from '../src/services/publicPdvLinksService';
 import {
   formatServerTimestampCaracas,
   getCaracasTodayYmd,
 } from '../src/types/attendanceEvidences';
 import {
+  buildFallbackPromotoraContext,
   getCaracasClockAndPunctuality,
+  toCanonicalMultisedeSucursal,
   type PortalClientOption,
   type PortalProductOption,
   type PortalPromotoraContext,
 } from '../src/services/promotoraCampoService';
+import { hasAssignedRegionalScope } from '../src/utils/permissions';
 import { PortalPreciosTab } from '../src/components/portal/PortalPreciosTab';
 import { PortalMerchandisingTab } from '../src/components/portal/PortalMerchandisingTab';
 import { PortalAsistenciaTab } from '../src/components/portal/PortalAsistenciaTab';
 import { PortalPerfilTab } from '../src/components/portal/PortalPerfilTab';
 import { PortalRutaTab } from '../src/components/portal/PortalRutaTab';
 import { PortalInventarioTab } from '../src/components/portal/PortalInventarioTab';
+import { PortalEncuestasTab } from '../src/components/portal/PortalEncuestasTab';
+import { PublicTokenPdvView } from '../src/components/portal/PublicTokenPdvView';
 import {
   PortalProductSelector,
   PortalStoreSelector,
@@ -476,4 +512,411 @@ test('Utilidades de fecha Caracas proveen respaldo determinístico UTC-4 sin lan
   const clock = getCaracasClockAndPunctuality(instant);
   assert.equal(clock.status, 'retardo');
   assert.ok(clock.formattedDate.length >= 8);
+});
+
+test('Supabase Realtime defensivo: tópicos únicos anti-colisión y captura segura de errores síncronos en iOS Safari', () => {
+  const t1 = createUniqueRealtimeTopic('portal-ruta:user-1:staff-1');
+  const t2 = createUniqueRealtimeTopic('portal-ruta:user-1:staff-1');
+  assert.notEqual(t1, t2, 'Cada suscripción debe usar un tópico único para no reutilizar canales huérfanos');
+  assert.ok(t1.startsWith('portal-ruta:user-1:staff-1:sub-'));
+
+  let caughtRealtimeErr = false;
+  const resultAfterSubscribe = runRealtimeSubscriptionSafely(
+    () => {
+      throw new Error(
+        "cannot add 'postgres_changes' callbacks for 'realtime:portal-ruta:1' after 'subscribe()'."
+      );
+    },
+    () => {
+      caughtRealtimeErr = true;
+    }
+  );
+  assert.equal(resultAfterSubscribe, null);
+  assert.equal(caughtRealtimeErr, true);
+
+  let caughtWsErr = false;
+  const resultWs = runRealtimeSubscriptionSafely(
+    () => {
+      throw new Error('WebSocket not available: restricted iOS Safari tab');
+    },
+    () => {
+      caughtWsErr = true;
+    }
+  );
+  assert.equal(resultWs, null);
+  assert.equal(caughtWsErr, true);
+
+  // Limpieza segura aunque removeChannel lance o devuelva promesa rechazada
+  assert.doesNotThrow(() =>
+    safeRemoveSupabaseChannel(
+      {
+        removeChannel: () => {
+          throw new Error('sync cleanup error');
+        },
+      },
+      { topic: 'x' }
+    )
+  );
+  assert.doesNotThrow(() =>
+    safeRemoveSupabaseChannel(
+      {
+        removeChannel: () => Promise.reject(new Error('async timeout')),
+      },
+      { topic: 'x' }
+    )
+  );
+
+  // Invariante estático: los 6 hooks Realtime deben usar tópicos únicos y suscripción segura
+  const realtimeHookFiles = [
+    'src/hooks/usePromotoraRutaRealtime.ts',
+    'src/hooks/useCronogramaRealtimeSync.ts',
+    'src/hooks/useSolicitudesContraloria.ts',
+    'src/hooks/useDegustacionesNotifications.ts',
+    'src/hooks/useMasterData.ts',
+    'src/hooks/useMasterEntitiesSync.ts',
+  ];
+  for (const relPath of realtimeHookFiles) {
+    const src = fs.readFileSync(path.resolve(relPath), 'utf8');
+    assert.ok(
+      src.includes('createUniqueRealtimeTopic(') &&
+        src.includes('runRealtimeSubscriptionSafely(') &&
+        src.includes('safeRemoveSupabaseChannel('),
+      `${relPath} debe blindar todas sus suscripciones Realtime`
+    );
+  }
+});
+
+test('matchRutaPdvGeofence y PublicTokenPdvView toleran catálogos parciales, códigos numéricos y caché corrupta', async () => {
+  const dirtyCatalog = [
+    null,
+    undefined,
+    { id: 'cli-num', codigoCliente: 1496, nombreComercial: 'MAKRO SAN DIEGO', latitud: null, longitud: null, radioGeocercaM: 150 },
+    { id: 'cli-name', codigoCliente: null, nombreComercial: 'Fiorella Norte', latitud: 10.6, longitud: -71.6, radioGeocercaM: 150 },
+  ] as unknown as PortalPdvGeofenceRef[];
+
+  assert.equal(
+    matchRutaPdvGeofence({ cliente_codigo: '1496', cliente_nombre: 'Otro' }, dirtyCatalog)?.id,
+    'cli-num'
+  );
+  assert.equal(
+    matchRutaPdvGeofence(
+      { cliente_codigo: null as unknown as string, cliente_nombre: 'fiorella norte' },
+      dirtyCatalog
+    )?.id,
+    'cli-name'
+  );
+  assert.equal(matchRutaPdvGeofence(null, dirtyCatalog), null);
+  assert.equal(matchRutaPdvGeofence({ cliente_codigo: '1', cliente_nombre: 'X' }, null), null);
+
+  // PublicTokenPdvView SSR con payload parcial (arrays faltantes o filas nulas)
+  const partialBootstrap = {
+    sucursal: 'OCCIDENTE',
+    tiendas: [null, { id: 't1', codigo_cliente: '001', nombre_comercial: 'FIORELLA NORTE', ciudad: 'Maracaibo', estado: 'Zulia', zona: null, ruta: null, latitud: null, longitud: null, radio_geocerca_m: 150 }],
+    promotoras: undefined,
+    degustacionesAutorizadas: null,
+    productos: [undefined],
+    serverTime: '2026-12-17T13:15:00Z',
+    fromOfflineCache: true,
+  } as unknown as PublicPdvBootstrapPayload;
+
+  const publicPdvHtml = renderToStaticMarkup(
+    <PublicTokenPdvView token="abcdefghijklmnopqrstuvwxyz123456" initialBootstrapForQa={partialBootstrap} />
+  );
+  assert.match(publicPdvHtml, /public-token-pdv-view/);
+  assert.match(publicPdvHtml, /FIORELLA NORTE/);
+
+  // obtenerDatosPdvPorToken normaliza caché offline corrupta sin romper arrays
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const token = 'abcdefghijklmnopqrstuvwxyz123456';
+  try {
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: (k: string) =>
+          k.startsWith('codizulca.pdv_token_snapshot.')
+            ? JSON.stringify({ sucursal: 'CENTRO', tiendas: null, promotoras: [null] })
+            : null,
+        setItem: () => undefined,
+        removeItem: () => undefined,
+      },
+    };
+    const fakeClient = {
+      rpc: async () => {
+        throw new TypeError('Load failed');
+      },
+    } as unknown as Parameters<typeof obtenerDatosPdvPorToken>[1] extends { clientOverride?: infer C }
+      ? C
+      : never;
+
+    const recovered = await obtenerDatosPdvPorToken(token, { clientOverride: fakeClient });
+    assert.equal(recovered.sucursal, 'CENTRO');
+    assert.equal(recovered.fromOfflineCache, true);
+    assert.deepEqual(recovered.tiendas, []);
+    assert.deepEqual(recovered.promotoras, []);
+    assert.deepEqual(recovered.degustacionesAutorizadas, []);
+    assert.deepEqual(recovered.productos, []);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+});
+
+test('Reloj Caracas resiste offsets extremos o corruptos sin lanzar Invalid Date en el primer render', () => {
+  resetServerClockForTests();
+  try {
+    setServerClockOffsetForTests(1e20, true);
+    const nowDate = getOfficialNowDate();
+    assert.equal(Number.isNaN(nowDate.getTime()), false);
+    const ymd = getCaracasWeekTodayYmd();
+    assert.match(ymd, /^\d{4}-\d{2}-\d{2}$/);
+  } finally {
+    resetServerClockForTests();
+  }
+});
+
+test('ErrorBoundary clasifica códigos sin PII, auto-recupera DOM_RECONCILE una sola vez y /api/client-errors los registra', () => {
+  assert.equal(isChunkLoadErrorMessage(new SyntaxError("Unexpected token '<'")), true);
+  assert.equal(
+    isChunkLoadErrorMessage(new TypeError('FetchEvent.respondWith received an error')),
+    true
+  );
+
+  const webkitDomErr = new Error('The object can not be found here.');
+  webkitDomErr.name = 'NotFoundError';
+  assert.equal(isDomReconcileError(webkitDomErr), true);
+  assert.equal(classifyClientErrorCode(webkitDomErr), 'DOM_RECONCILE');
+  assert.equal(
+    classifyClientErrorCode(
+      new Error("cannot add 'postgres_changes' callbacks for 'realtime:x' after 'subscribe()'.")
+    ),
+    'REALTIME_SUBSCRIBE'
+  );
+  assert.equal(
+    extractComponentHintFromStack(
+      '\n    at ErrorBoundary\n    at Suspense\n    at PromotoraRutaPortalView (https://app.example/assets/index.js:1:2)\n'
+    ),
+    'PromotoraRutaPortalView'
+  );
+
+  // Auto-recuperación única de DOM_RECONCILE sin bucle infinito
+  const boundary = new ErrorBoundary({
+    children: React.createElement('div', null, 'OK'),
+    sectionId: 'global',
+  });
+  let stateTransitions = 0;
+  boundary.state = ErrorBoundary.getDerivedStateFromError(webkitDomErr);
+  boundary.setState = ((updater: unknown) => {
+    stateTransitions += 1;
+    const next =
+      typeof updater === 'function'
+        ? (updater as (prev: typeof boundary.state) => Partial<typeof boundary.state>)(boundary.state)
+        : (updater as Partial<typeof boundary.state>);
+    boundary.state = { ...boundary.state, ...next };
+  }) as typeof boundary.setState;
+
+  const origConsoleError = console.error;
+  console.error = () => undefined;
+  try {
+    // 1er fallo DOM_RECONCILE -> se auto-recupera y limpia hasError
+    boundary.componentDidCatch(webkitDomErr, { componentStack: '\n    at PromotoraRutaPortalView' });
+    assert.equal(boundary.state.hasError, false);
+    assert.equal(boundary.state.remountKey, 1);
+    assert.equal(stateTransitions, 1);
+
+    // 2do fallo DOM_RECONCILE consecutivo -> permanece en fallback UI (cero bucle)
+    boundary.state = { ...boundary.state, ...ErrorBoundary.getDerivedStateFromError(webkitDomErr) };
+    boundary.componentDidCatch(webkitDomErr, { componentStack: '\n    at PromotoraRutaPortalView' });
+    assert.equal(boundary.state.hasError, true);
+  } finally {
+    console.error = origConsoleError;
+  }
+
+  // Endpoint /api/client-errors acepta campos simbólicos nuevos y filtra caracteres inválidos
+  const loggedLines: string[] = [];
+  const handler = createClientErrorTelemetryHandler({
+    logger: createLogger({ sink: { write: (line) => loggedLines.push(line) } }),
+  });
+  const { res, state } = createMockExpressRes();
+  handler(
+    {
+      body: {
+        errorId: 'ERR-MXRL0I21-LK6G',
+        category: 'RENDER_ERROR',
+        errorCode: 'DOM_RECONCILE',
+        errorName: 'NotFoundError',
+        componentHint: 'PromotoraRutaPortalView',
+        autoRecovered: true,
+        routePath: '/portal',
+        section: 'global',
+        buildId: '20261217T020701Z-9dc795e',
+      },
+      headers: {
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      },
+    } as unknown as Request,
+    res
+  );
+  assert.equal(state.statusCode, 204);
+  const parsedLog = JSON.parse(loggedLines[0]) as Record<string, unknown>;
+  assert.equal(parsedLog.errorCode, 'DOM_RECONCILE');
+  assert.equal(parsedLog.errorName, 'NotFoundError');
+  assert.equal(parsedLog.componentHint, 'PromotoraRutaPortalView');
+  assert.equal(parsedLog.autoRecovered, true);
+});
+
+test('iOS Safari / WebView restringido: navigateTo, sessionCacheHygiene y pestañas con props indefinidas no lanzan', async () => {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  try {
+    const restrictedWindow = {
+      location: { pathname: '/portal/ruta' },
+      history: {
+        pushState() {
+          throw new Error('SecurityError: History API blocked');
+        },
+        replaceState() {
+          throw new Error('SecurityError: History API blocked');
+        },
+      },
+      dispatchEvent() {
+        return true;
+      },
+      get localStorage() {
+        throw new Error('SecurityError: localStorage blocked');
+      },
+      get sessionStorage() {
+        throw new Error('SecurityError: sessionStorage blocked');
+      },
+    };
+    (globalThis as Record<string, unknown>).window = restrictedWindow;
+
+    assert.doesNotThrow(() => navigateTo('/portal/asistencia'));
+    assert.deepEqual(sanitizeLegacyRegionalStorage(), { removedKeys: [] });
+    const purgeReport = await purgeAllSessionCaches({ reason: 'sign_out', indexedDbImpl: null });
+    assert.equal(purgeReport.sessionStorageCleared, false);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+
+  // Smoke SSR con props undefined en Encuestas, Inventario y Perfil
+  const encHtml = renderToStaticMarkup(
+    <PortalEncuestasTab
+      context={SAMPLE_CONTEXT}
+      clients={undefined as unknown as PortalClientOption[]}
+      products={undefined as unknown as PortalProductOption[]}
+      activeStore={undefined as unknown as string}
+      onActiveStoreChange={() => undefined}
+      onNotify={() => undefined}
+    />
+  );
+  assert.match(encHtml, /portal-encuestas-tab/);
+
+  const invHtml = renderToStaticMarkup(
+    <PortalInventarioTab
+      context={SAMPLE_CONTEXT}
+      clients={undefined as unknown as PortalClientOption[]}
+      products={undefined as unknown as PortalProductOption[]}
+      activeStore={undefined as unknown as string}
+      onActiveStoreChange={() => undefined}
+      onNotify={() => undefined}
+    />
+  );
+  assert.match(invHtml, /portal-inventario-tab/);
+
+  const perfilHtml = renderToStaticMarkup(
+    <PortalPerfilTab
+      context={SAMPLE_CONTEXT}
+      routes={undefined as unknown as RutaPromotoraRecord[]}
+      onGoToRuta={() => undefined}
+      onSignOut={() => undefined}
+    />
+  );
+  assert.match(perfilHtml, /portal-perfil-tab/);
+});
+
+test('Multisede Occidente y Centro en App de Promotoras: resolución de perfil, alcance territorial, SSR y sesión reanudada', () => {
+  const centroPromotoraProfile: VerifiedAuthProfile = {
+    userId: '33333333-3333-4333-8333-333333333333',
+    email: 'promotora.centro@codizulca.com',
+    displayName: 'Yulimar Centro',
+    appRole: 'promotora',
+    iamRole: 'promotora',
+    sucursal: null,
+    canonicalSucursal: 'CENTRO',
+    regionId: null,
+    regionLabel: 'Centro',
+    assignedRegions: ['CENTRO'],
+    rawAppRole: 'promotora',
+    legacyRole: 'promotora',
+    staffId: '44444444-4444-4444-8444-444444444444',
+    isCoordinatorOrAdmin: false,
+    canAccessTorreControl: false,
+    mustChangePassword: false,
+  };
+
+  const occidentePromotoraProfile: VerifiedAuthProfile = {
+    ...centroPromotoraProfile,
+    userId: '55555555-5555-4555-8555-555555555555',
+    email: 'promotora.occidente@codizulca.com',
+    displayName: 'Camila Occidente',
+    sucursal: 'ZULIA',
+    canonicalSucursal: 'OCCIDENTE',
+    regionLabel: 'Occidente',
+    assignedRegions: ['OCCIDENTE'],
+    staffId: '66666666-6666-4666-8666-666666666666',
+  };
+
+  const unassignedPromotoraProfile: VerifiedAuthProfile = {
+    ...centroPromotoraProfile,
+    sucursal: null,
+    canonicalSucursal: null,
+    regionId: null,
+    regionLabel: null,
+    assignedRegions: [],
+  };
+
+  // 1. Alcance territorial: Centro y Occidente habilitadas; sin región sigue fail-closed
+  assert.equal(hasAssignedRegionalScope(centroPromotoraProfile), true);
+  assert.equal(hasAssignedRegionalScope(occidentePromotoraProfile), true);
+  assert.equal(hasAssignedRegionalScope(unassignedPromotoraProfile), false);
+
+  // 2. Fallback de contexto: Centro JAMÁS cae por error en Occidente
+  const centroCtx = buildFallbackPromotoraContext(centroPromotoraProfile);
+  assert.equal(centroCtx.region, 'Valencia');
+  assert.equal(toCanonicalMultisedeSucursal(centroCtx.sucursal, centroCtx.region), 'CENTRO');
+
+  const occidenteCtx = buildFallbackPromotoraContext(occidentePromotoraProfile);
+  assert.equal(occidenteCtx.region, 'Occidente');
+  assert.equal(toCanonicalMultisedeSucursal(occidenteCtx.sucursal, occidenteCtx.region), 'OCCIDENTE');
+
+  // 3. Renderizado SSR estable para ambas sedes (Centro y Occidente)
+  const centroHtml = renderToStaticMarkup(
+    <PromotoraRutaPortalView initialProfile={centroPromotoraProfile} initialRoutes={[]} />
+  );
+  assert.match(centroHtml, /Yulimar Centro/);
+  assert.match(centroHtml, /Valencia/);
+  assert.match(centroHtml, /portal-tab-asistencia/);
+
+  const occidenteHtml = renderToStaticMarkup(
+    <PromotoraRutaPortalView initialProfile={occidentePromotoraProfile} initialRoutes={[]} />
+  );
+  assert.match(occidenteHtml, /Camila Occidente/);
+  assert.match(occidenteHtml, /Occidente/);
+  assert.match(occidenteHtml, /portal-tab-asistencia/);
+
+  // 4. Invariante estático: soporte dual correo/email y sincronización x-sucursal-activa en sesión reanudada
+  const authSrc = fs.readFileSync(path.resolve('src/services/authService.ts'), 'utf8');
+  assert.ok(
+    authSrc.includes(".ilike('correo', normalizedEmail)") &&
+      authSrc.includes(".ilike('email', normalizedEmail)"),
+    'authService debe buscar promotoras tanto en columna correo como en email'
+  );
+  const portalSrc = fs.readFileSync(
+    path.resolve('src/components/portal/PromotoraRutaPortalView.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    portalSrc.includes('setActiveClientSucursalHeader(') &&
+      portalSrc.includes('normalizeCanonicalSucursal('),
+    'PromotoraRutaPortalView debe sincronizar x-sucursal-activa y normalizar sucursales Centro/Occidente'
+  );
 });

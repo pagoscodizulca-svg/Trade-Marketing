@@ -7,11 +7,18 @@ import {
 } from '../services/promotoraRutaPortalService';
 import { getSupabaseClient, isSupabaseConfigured } from '../services/supabaseClient';
 import { getCaracasTodayYmd } from '../utils/caracasWeekCycle';
+import {
+  createUniqueRealtimeTopic,
+  runRealtimeSubscriptionSafely,
+  safeRemoveSupabaseChannel,
+} from '../utils/supabaseRealtimeSafe';
 
 export interface UsePromotoraRutaRealtimeOptions {
   profile: VerifiedAuthProfile | null;
   supervisorFilterPromotoraId?: string | null;
   onLiveBanner?: (message: string) => void;
+  /** Permite pausar consultas y suscripción Realtime (ej. vista pública por `?token=`). */
+  enabled?: boolean;
 }
 
 export interface UsePromotoraRutaRealtimeResult {
@@ -36,6 +43,7 @@ export function usePromotoraRutaRealtime({
   profile,
   supervisorFilterPromotoraId = null,
   onLiveBanner,
+  enabled = true,
 }: UsePromotoraRutaRealtimeOptions): UsePromotoraRutaRealtimeResult {
   const [routes, setRoutes] = useState<RutaPromotoraRecord[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -46,15 +54,30 @@ export function usePromotoraRutaRealtime({
 
   const inFlightFetchRef = useRef<boolean>(false);
   const hadDisconnectionRef = useRef<boolean>(false);
+  const profileRef = useRef<VerifiedAuthProfile | null>(profile);
+  profileRef.current = profile;
   const onLiveBannerRef = useRef(onLiveBanner);
   onLiveBannerRef.current = onLiveBanner;
 
+  const profileUserId = profile?.userId ?? null;
+  const profileStaffId = profile?.staffId ?? null;
+  const profileEmail = String(profile?.email ?? '').trim().toLowerCase();
+  const profileAppRole = profile?.appRole ?? null;
+  const profileIsCoordinatorOrAdmin = Boolean(profile?.isCoordinatorOrAdmin);
+  const profileSucursal = profile?.sucursal ?? null;
+  const profileRegionsKey = Array.isArray(profile?.assignedRegions)
+    ? profile.assignedRegions.join('|')
+    : '';
+
   const canReadRoutes = Boolean(
-    profile && (profile.appRole === 'promotora' || profile.isCoordinatorOrAdmin)
+    enabled &&
+      profileUserId &&
+      (profileAppRole === 'promotora' || profileIsCoordinatorOrAdmin)
   );
 
   const refreshRoutes = useCallback(async () => {
-    if (!profile || !canReadRoutes || !isSupabaseConfigured) {
+    const activeProfile = profileRef.current;
+    if (!enabled || !activeProfile || !canReadRoutes || !isSupabaseConfigured) {
       setRoutes([]);
       setIsLoading(false);
       return;
@@ -65,10 +88,10 @@ export function usePromotoraRutaRealtime({
 
     try {
       const fresh = await fetchPortalRutaRecords({
-        profile,
+        profile: activeProfile,
         supervisorFilterPromotoraId,
       });
-      setRoutes(fresh);
+      setRoutes(Array.isArray(fresh) ? fresh : []);
       setError(null);
       setLastSyncedAt(new Date().toISOString());
     } catch (err) {
@@ -78,7 +101,21 @@ export function usePromotoraRutaRealtime({
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [profile, canReadRoutes, supervisorFilterPromotoraId]);
+  }, [
+    enabled,
+    canReadRoutes,
+    profileUserId,
+    profileStaffId,
+    profileEmail,
+    profileAppRole,
+    profileIsCoordinatorOrAdmin,
+    profileSucursal,
+    profileRegionsKey,
+    supervisorFilterPromotoraId,
+  ]);
+
+  const refreshRoutesRef = useRef(refreshRoutes);
+  refreshRoutesRef.current = refreshRoutes;
 
   const applyOptimisticRouteUpdate = useCallback((updated: RutaPromotoraRecord) => {
     setRoutes((prev) =>
@@ -90,41 +127,45 @@ export function usePromotoraRutaRealtime({
 
   // Carga inicial verificada
   useEffect(() => {
+    if (!enabled || !canReadRoutes) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
     void refreshRoutes();
-  }, [refreshRoutes]);
+  }, [enabled, canReadRoutes, refreshRoutes]);
 
   // Suscripción Supabase Realtime (WebSocket con JWT de sesión)
   useEffect(() => {
-    if (!profile || !canReadRoutes || !isSupabaseConfigured) {
+    if (!enabled || !profileUserId || !canReadRoutes || !isSupabaseConfigured) {
       setIsRealtimeConnected(false);
       return;
     }
 
     // Para perfil promotora exigimos staffId o email verificado para filtrar además de RLS en servidor
-    const normalizedEmail = String(profile.email || '').trim().toLowerCase();
-    if (profile.appRole === 'promotora' && !profile.staffId && !normalizedEmail) {
+    if (profileAppRole === 'promotora' && !profileStaffId && !profileEmail) {
       setIsRealtimeConnected(false);
       return;
     }
 
-    const client = getSupabaseClient();
     const targetFilterStaffId =
-      profile.appRole === 'promotora'
-        ? profile.staffId
+      profileAppRole === 'promotora'
+        ? profileStaffId
         : supervisorFilterPromotoraId || null;
 
     const ownsPromotoraRow = (row: Partial<RutaPromotoraRecord>): boolean => {
-      if (profile.isCoordinatorOrAdmin) {
+      if (profileIsCoordinatorOrAdmin) {
         return targetFilterStaffId ? row.promotora_id === targetFilterStaffId : true;
       }
       const rowEmail = String(row.promotora_email || '').trim().toLowerCase();
       const matchesStaff = Boolean(targetFilterStaffId && row.promotora_id === targetFilterStaffId);
-      const matchesEmail = Boolean(normalizedEmail && rowEmail && rowEmail === normalizedEmail);
+      const matchesEmail = Boolean(profileEmail && rowEmail && rowEmail === profileEmail);
       return matchesStaff || matchesEmail;
     };
 
-    const channelTopic = `portal-ruta:${profile.userId}:${targetFilterStaffId || normalizedEmail || 'all'}`;
+    const channelTopic = createUniqueRealtimeTopic(
+      `portal-ruta:${profileUserId}:${targetFilterStaffId || profileEmail || 'all'}`
+    );
     const pgFilterConfig: {
       event: '*';
       schema: 'public';
@@ -137,115 +178,144 @@ export function usePromotoraRutaRealtime({
       ...(targetFilterStaffId ? { filter: `promotora_id=eq.${targetFilterStaffId}` } : {}),
     };
 
-    const channel = client
-      .channel(channelTopic)
-      .on('postgres_changes', pgFilterConfig, (payload) => {
-        const todayYmd = getCaracasTodayYmd();
+    let activeClient: ReturnType<typeof getSupabaseClient> | null = null;
+    const channel = runRealtimeSubscriptionSafely(
+      () => {
+        const client = getSupabaseClient();
+        activeClient = client;
+        return client
+          .channel(channelTopic)
+          .on('postgres_changes', pgFilterConfig, (payload) => {
+            try {
+              const todayYmd = getCaracasTodayYmd();
 
-        if (payload.eventType === 'INSERT') {
-          const incoming = payload.new as RutaPromotoraRecord | null | undefined;
-          if (!incoming || !incoming.id || !ownsPromotoraRow(incoming)) {
-            return;
-          }
-          if (incoming.estado_ruta === 'CANCELADA') return;
-          const incomingFecha = String(incoming.fecha ?? '');
-          if (profile.appRole === 'promotora' && incomingFecha && incomingFecha < todayYmd) return;
+              if (payload.eventType === 'INSERT') {
+                const incoming = payload.new as RutaPromotoraRecord | null | undefined;
+                if (!incoming || !incoming.id || !ownsPromotoraRow(incoming)) {
+                  return;
+                }
+                if (incoming.estado_ruta === 'CANCELADA') return;
+                const incomingFecha = String(incoming.fecha ?? '');
+                if (profileAppRole === 'promotora' && incomingFecha && incomingFecha < todayYmd) {
+                  return;
+                }
 
-          setRoutes((prev) => sortAndDeduplicateRutas([...prev, incoming]));
-          setLastSyncedAt(new Date().toISOString());
-          onLiveBannerRef.current?.(
-            `Nueva degustación autorizada: ${incoming.cliente_nombre || 'PDV'} (${incomingFecha || todayYmd} · ${incoming.turno || 'Turno'})`
-          );
-          return;
-        }
+                setRoutes((prev) => sortAndDeduplicateRutas([...prev, incoming]));
+                setLastSyncedAt(new Date().toISOString());
+                onLiveBannerRef.current?.(
+                  `Nueva degustación autorizada: ${incoming.cliente_nombre || 'PDV'} (${incomingFecha || todayYmd} · ${incoming.turno || 'Turno'})`
+                );
+                return;
+              }
 
-        if (payload.eventType === 'UPDATE') {
-          const updated = payload.new as RutaPromotoraRecord | null | undefined;
-          if (!updated || !updated.id) return;
-          const noLongerMine = !ownsPromotoraRow(updated);
-          const updatedFecha = String(updated.fecha ?? '');
-          const expiredForPromotora =
-            profile.appRole === 'promotora' && Boolean(updatedFecha) && updatedFecha < todayYmd;
+              if (payload.eventType === 'UPDATE') {
+                const updated = payload.new as RutaPromotoraRecord | null | undefined;
+                if (!updated || !updated.id) return;
+                const noLongerMine = !ownsPromotoraRow(updated);
+                const updatedFecha = String(updated.fecha ?? '');
+                const expiredForPromotora =
+                  profileAppRole === 'promotora' && Boolean(updatedFecha) && updatedFecha < todayYmd;
 
-          if (updated.estado_ruta === 'CANCELADA' || noLongerMine || expiredForPromotora) {
-            setRoutes((prev) =>
-              prev.filter(
-                (r) =>
-                  r.id !== updated.id &&
-                  (!updated.cronograma_id || r.cronograma_id !== updated.cronograma_id)
-              )
-            );
-            setLastSyncedAt(new Date().toISOString());
-            onLiveBannerRef.current?.('Una degustación de la ruta fue actualizada por Coordinación.');
-            return;
-          }
+                if (updated.estado_ruta === 'CANCELADA' || noLongerMine || expiredForPromotora) {
+                  setRoutes((prev) =>
+                    prev.filter(
+                      (r) =>
+                        r.id !== updated.id &&
+                        (!updated.cronograma_id || r.cronograma_id !== updated.cronograma_id)
+                    )
+                  );
+                  setLastSyncedAt(new Date().toISOString());
+                  onLiveBannerRef.current?.(
+                    'Una degustación de la ruta fue actualizada por Coordinación.'
+                  );
+                  return;
+                }
 
-          setRoutes((prev) => {
-            const exists = prev.some((r) => r.id === updated.id);
-            const next = exists
-              ? prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r))
-              : [...prev, updated];
-            return sortAndDeduplicateRutas(next);
+                setRoutes((prev) => {
+                  const exists = prev.some((r) => r.id === updated.id);
+                  const next = exists
+                    ? prev.map((r) => (r.id === updated.id ? { ...r, ...updated } : r))
+                    : [...prev, updated];
+                  return sortAndDeduplicateRutas(next);
+                });
+                setLastSyncedAt(new Date().toISOString());
+                return;
+              }
+
+              if (payload.eventType === 'DELETE') {
+                const oldRow = (payload.old ?? {}) as Partial<RutaPromotoraRecord>;
+                setRoutes((prev) =>
+                  prev.filter(
+                    (r) =>
+                      (oldRow.id ? r.id !== oldRow.id : true) &&
+                      (oldRow.cronograma_id ? r.cronograma_id !== oldRow.cronograma_id : true)
+                  )
+                );
+                setLastSyncedAt(new Date().toISOString());
+                onLiveBannerRef.current?.(
+                  oldRow.cliente_nombre
+                    ? `Ruta actualizada: se retiró ${oldRow.cliente_nombre} de tu programación.`
+                    : 'Tu hoja de ruta fue actualizada por Coordinación.'
+                );
+              }
+            } catch {
+              // Ignorar eventos malformados sin tumbar el portal; la reconciliación periódica sincroniza.
+            }
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, () => {
+            void refreshRoutesRef.current();
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, () => {
+            void refreshRoutesRef.current();
+          })
+          .subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+              setIsRealtimeConnected(true);
+              if (hadDisconnectionRef.current) {
+                hadDisconnectionRef.current = false;
+                void refreshRoutesRef.current();
+              }
+            } else if (
+              status === 'CHANNEL_ERROR' ||
+              status === 'TIMED_OUT' ||
+              status === 'CLOSED'
+            ) {
+              setIsRealtimeConnected(false);
+              hadDisconnectionRef.current = true;
+            }
           });
-          setLastSyncedAt(new Date().toISOString());
-          return;
-        }
-
-        if (payload.eventType === 'DELETE') {
-          const oldRow = (payload.old ?? {}) as Partial<RutaPromotoraRecord>;
-          setRoutes((prev) =>
-            prev.filter(
-              (r) =>
-                (oldRow.id ? r.id !== oldRow.id : true) &&
-                (oldRow.cronograma_id ? r.cronograma_id !== oldRow.cronograma_id : true)
-            )
-          );
-          setLastSyncedAt(new Date().toISOString());
-          onLiveBannerRef.current?.(
-            oldRow.cliente_nombre
-              ? `Ruta actualizada: se retiró ${oldRow.cliente_nombre} de tu programación.`
-              : 'Tu hoja de ruta fue actualizada por Coordinación.'
-          );
-        }
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, () => {
-        void refreshRoutes();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, () => {
-        void refreshRoutes();
-      })
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          setIsRealtimeConnected(true);
-          if (hadDisconnectionRef.current) {
-            hadDisconnectionRef.current = false;
-            void refreshRoutes();
-          }
-        } else if (
-          status === 'CHANNEL_ERROR' ||
-          status === 'TIMED_OUT' ||
-          status === 'CLOSED'
-        ) {
-          setIsRealtimeConnected(false);
-          hadDisconnectionRef.current = true;
-        }
-      });
+      },
+      () => {
+        setIsRealtimeConnected(false);
+        hadDisconnectionRef.current = true;
+      }
+    );
 
     return () => {
-      void client.removeChannel(channel);
+      safeRemoveSupabaseChannel(activeClient, channel);
     };
-  }, [profile, canReadRoutes, supervisorFilterPromotoraId, refreshRoutes]);
+  }, [
+    enabled,
+    canReadRoutes,
+    profileUserId,
+    profileStaffId,
+    profileEmail,
+    profileAppRole,
+    profileIsCoordinatorOrAdmin,
+    supervisorFilterPromotoraId,
+  ]);
 
   // Respaldo seguro para red móvil / supermercados: online, foco de pestaña y reconciliación cada 60s
   useEffect(() => {
-    if (!profile || !canReadRoutes) return;
+    if (!enabled || !profileUserId || !canReadRoutes) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
     const handleOnline = () => {
-      void refreshRoutes();
+      void refreshRoutesRef.current();
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void refreshRoutes();
+        void refreshRoutesRef.current();
       }
     };
 
@@ -254,7 +324,7 @@ export function usePromotoraRutaRealtime({
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refreshRoutes();
+        void refreshRoutesRef.current();
       }
     }, 60_000);
 
@@ -263,7 +333,7 @@ export function usePromotoraRutaRealtime({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.clearInterval(intervalId);
     };
-  }, [profile, canReadRoutes, refreshRoutes]);
+  }, [enabled, profileUserId, canReadRoutes]);
 
   return {
     routes,

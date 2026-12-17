@@ -34,6 +34,7 @@ import {
   SUPABASE_ANON_KEY as CLIENT_SUPABASE_ANON_KEY,
   SUPABASE_REST_URL as CLIENT_SUPABASE_REST_URL,
   assertSupabaseConfigured,
+  getActiveClientSucursalHeader,
   getCachedAccessToken,
   getSupabaseRealtimeClient,
 } from './supabaseClient';
@@ -1227,27 +1228,37 @@ export function matchesAssignedRegionsForExternalFdvRow(
 
   const parsed = safeParseJson<Record<string, unknown>>(row.comments);
 
-  // 1) Si el texto de tienda/ruta/zona/comentarios identifica explícitamente Carabobo/Aragua/Centro
-  //    (ej. Makro San Diego, Naguanagua, El Samán Maracay, Turmero Maracay), prevalece sobre un legado 'ZULIA'
+  // 1) Separar sede explícita enviada por el vendedor (`comments.sucursal`), columna de tabla (`row.sucursal`)
+  //    y geografía real de tienda/ruta/estadoGeo (jamás incluir `parsed.estado` que es el estado de flujo `SOLICITADA`).
+  const explicitCommentsSucursal = normalizeCanonicalSucursal(
+    parsed.sucursal ?? parsed.sede ?? parsed.region
+  );
+  const explicitRowSucursal = normalizeCanonicalSucursal(row.sucursal ?? row.region);
+
   const geoRawText = [
     row.store,
     parsed.client,
+    parsed.cliente,
     parsed.store,
-    parsed.estado,
+    parsed.estadoGeo,
     parsed.ciudad,
     parsed.zona,
     parsed.route,
-    parsed.ruta,
-    parsed.sede,
-    parsed.sucursal,
-    parsed.region,
-    row.region,
+    // Si la fila viene marcada explícitamente como CENTRO, ignorar un fallback legado 'Maracaibo / Zulia' en ruta
+    explicitCommentsSucursal === 'CENTRO' || explicitRowSucursal === 'CENTRO'
+      ? /^maracaibo\s*\/\s*zulia$/i.test(String(parsed.ruta ?? '').trim())
+        ? ''
+        : parsed.ruta
+      : parsed.ruta,
   ]
     .map((v) => String(v ?? '').trim())
     .filter(Boolean)
     .join(' ');
 
-  const normGeoTokens = geoRawText
+  const normGeoTokens = [geoRawText, row.region, parsed.region, parsed.sede]
+    .map((v) => String(v ?? '').trim())
+    .filter(Boolean)
+    .join(' ')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
@@ -1255,12 +1266,17 @@ export function matchesAssignedRegionsForExternalFdvRow(
   const isExplicitAndes =
     /\b(andes|tachira|san cristobal|merida|barinas|el vigia)\b/.test(normGeoTokens);
   const inferredFromGeo = inferCanonicalSucursalFromText(geoRawText);
-  const explicitRowSucursal = normalizeCanonicalSucursal(row.sucursal ?? row.region ?? parsed.sucursal ?? parsed.region);
 
+  // Precedencia multisede segura:
+  // - Geografía explícita de Centro (ej. Makro San Diego, Naguanagua, Valencia, Maracay) prevalece sobre un legado 'ZULIA'
+  // - Sede explícita `'CENTRO'` enviada desde la App de Vendedores (`comments.sucursal`) prevalece sobre un DEFAULT legado de BD
+  // - Luego `row.sucursal`/`row.region`, luego `comments.sucursal`, luego geografía inferida.
   const effectiveBranch =
     inferredFromGeo === 'CENTRO'
       ? 'CENTRO'
-      : explicitRowSucursal ?? inferredFromGeo;
+      : explicitCommentsSucursal === 'CENTRO'
+        ? 'CENTRO'
+        : explicitRowSucursal ?? explicitCommentsSucursal ?? inferredFromGeo;
 
   if (isExplicitAndes) {
     return allowedNorm.has('ANDES') || allowedNorm.has('CENTRO');
@@ -1735,8 +1751,20 @@ export async function fetchAllModule1FromSupabase(
 
     const storeName =
       sanitizeFdvText(c.client || c.cliente || c.store || row.store, 180) || 'PDV Sin Nombre';
+    const rowCanonicalSucursal =
+      normalizeCanonicalSucursal(c.sucursal ?? row.sucursal ?? row.region ?? c.region) ??
+      inferCanonicalSucursalFromText(
+        [storeName, c.estadoGeo, c.ciudad, c.zona, c.ruta, rutaFromAddress].filter(Boolean).join(' ')
+      );
+    const defaultZoneForRow =
+      rowCanonicalSucursal === 'CENTRO'
+        ? 'Centro / Valencia'
+        : rowCanonicalSucursal === 'OCCIDENTE'
+          ? 'Maracaibo / Zulia'
+          : 'Zona por definir';
     const zone =
-      sanitizeFdvText(c.ruta || c.zone || rutaFromAddress || address, 180) || 'Maracaibo / Zulia';
+      sanitizeFdvText(c.ruta || c.zone || c.estadoGeo || rutaFromAddress || address, 180) ||
+      defaultZoneForRow;
     const productsList: string[] = Array.isArray(c.products)
       ? c.products.map((p: unknown) => sanitizeFdvText(p, 120)).filter(Boolean)
       : sanitizeFdvText(c.products || c.product || row.product, 300)
@@ -1893,7 +1921,13 @@ export async function fetchAllModule1FromSupabase(
       archivadoEn: resolvedArchivadoEn,
       motivoArchivo: resolvedMotivoArchivo,
       notes: notesParts || `Registro en Supabase (${row.type}) • ${promoterType || 'Promotora'}`,
-      rawComments: c,
+      rawComments: {
+        ...c,
+        ...(rowCanonicalSucursal ? { sucursal: rowCanonicalSucursal } : {}),
+        ...(rowCanonicalSucursal
+          ? { region: rowCanonicalSucursal === 'CENTRO' ? 'Centro' : 'Occidente' }
+          : {}),
+      },
     });
 
     // Regla de Negocio Estricta (Módulo 1 -> Módulo 2):
@@ -1992,7 +2026,13 @@ export async function fetchAllModule1FromSupabase(
     const resolvedPromotoraId = matchedProm ? matchedProm.id : cd.promotora_id || '';
 
     const storeName = String(cd.cliente_nombre || 'PDV Sin Nombre').trim();
-    const zone = String(cd.zona_direccion || 'Maracaibo / Zulia').trim();
+    const cronSucursal =
+      normalizeCanonicalSucursal((cd as unknown as { sucursal?: unknown; region?: unknown }).sucursal) ??
+      normalizeCanonicalSucursal((cd as unknown as { region?: unknown }).region) ??
+      inferCanonicalSucursalFromText(`${storeName} ${cd.zona_direccion || ''}`);
+    const zone =
+      String(cd.zona_direccion || '').trim() ||
+      (cronSucursal === 'CENTRO' ? 'Centro / Valencia' : 'Maracaibo / Zulia');
     const sellerName = String(cd.vendedor_fdv || 'Trade Marketing').trim();
 
     const isPastCronograma = FEATURE_FLAGS.ENABLE_MODULO1_CICLO_ISO_BADGE
@@ -3548,7 +3588,18 @@ export function parseDegustacionNotificationRow(
 
   const storeName = String(c.client || c.cliente || c.store || row.store || 'Cliente PDV').trim();
   const clienteCodigo = String(c.clienteCodigo || '').trim();
-  const zone = String(c.ruta || c.zone || rutaFromAddress || address || 'Maracaibo / Zulia').trim();
+  const notifSucursal =
+    normalizeCanonicalSucursal(c.sucursal ?? row.sucursal ?? row.region ?? c.region) ??
+    inferCanonicalSucursalFromText(
+      [storeName, c.estadoGeo, c.ciudad, c.zona, c.ruta, rutaFromAddress].filter(Boolean).join(' ')
+    );
+  const zone =
+    String(c.ruta || c.zone || c.estadoGeo || rutaFromAddress || address || '').trim() ||
+    (notifSucursal === 'CENTRO'
+      ? 'Centro / Valencia'
+      : notifSucursal === 'OCCIDENTE'
+        ? 'Maracaibo / Zulia'
+        : 'Zona por definir');
   const contactoPunto = String(c.contactoPunto || contactoFromAddress || '').trim();
   const telefonoContacto = String(c.telefonoContacto || telefonoFromAddress || '').trim();
 
@@ -3767,22 +3818,39 @@ async function resolveOrMaterializeDegustacionSurveyRow(
     return { targetId: surveyId };
   }
 
-  if (canonicalDegId && /^[a-zA-Z0-9._-]+$/.test(canonicalDegId)) {
-    const { data } = await client
+  const lookupExistingByCanonicalKey = async (): Promise<RawSupabaseSurvey | null> => {
+    if (!canonicalDegId || !/^[a-zA-Z0-9._:-]+$/.test(canonicalDegId)) return null;
+    const byKey = await client
+      .from('surveys')
+      .select('id,type,date,store,promoter,product,comments,creatorId,created_at,sucursal,region')
+      .eq('type', 'Degustacion')
+      .eq('degustacion_key', canonicalDegId.toLowerCase())
+      .limit(1);
+    if (!byKey.error) {
+      const hit = (byKey.data as unknown as RawSupabaseSurvey[] | null)?.[0];
+      if (hit?.id) return hit;
+    }
+
+    const byComments = await client
       .from('surveys')
       .select('id,type,date,store,promoter,product,comments,creatorId,created_at')
       .eq('type', 'Degustacion')
       .ilike('comments', `%${canonicalDegId}%`)
       .limit(1);
-    const matched = (data as unknown as RawSupabaseSurvey[] | null)?.[0];
-    if (matched?.id) {
-      return { targetId: matched.id, existingRow: matched };
-    }
+    const matched = (byComments.data as unknown as RawSupabaseSurvey[] | null)?.[0];
+    return matched?.id ? matched : null;
+  };
+
+  const existingHit = await lookupExistingByCanonicalKey();
+  if (existingHit?.id) {
+    return { targetId: existingHit.id, existingRow: existingHit };
   }
 
-  // Materializar en `public.surveys` si el registro existía solo en Render
-  const dateYmd = formatDateYmd(fallbackComments.date) || getTodayVeYmd();
-  const storeName = sanitizeFdvText(fallbackComments.client || fallbackComments.store, 180) || 'Cliente PDV';
+  // Materializar en `public.surveys` si el registro existía solo en App de Vendedores (Impulsos / FDV Render)
+  const dateYmd = formatDateYmd(fallbackComments.date || fallbackComments.fecha) || getTodayVeYmd();
+  const storeName =
+    sanitizeFdvText(fallbackComments.client || fallbackComments.cliente || fallbackComments.store, 180) ||
+    'Cliente PDV';
   const promoterName =
     sanitizeFdvText(
       fallbackComments.promotoraAsignada || fallbackComments.vendedor || fallbackComments.promoter,
@@ -3792,31 +3860,108 @@ async function resolveOrMaterializeDegustacionSurveyRow(
     sanitizeFdvText(fallbackComments.product, 220) || 'Portafolio Codizulca';
   const createdAt = sanitizeFdvText(fallbackComments.created_at, 60) || new Date().toISOString();
 
-  const canonicalSucursal = normalizeCanonicalSucursal(
-    fallbackComments.sucursal ?? fallbackComments.region
-  );
-  const insertBody: Record<string, unknown> = {
+  const canonicalSucursal =
+    normalizeCanonicalSucursal(fallbackComments.sucursal ?? fallbackComments.region) ??
+    inferCanonicalSucursalFromText(
+      [
+        storeName,
+        fallbackComments.zona,
+        fallbackComments.ruta,
+        fallbackComments.estadoGeo,
+        fallbackComments.ciudad,
+      ]
+        .filter(Boolean)
+        .join(' ')
+    ) ??
+    normalizeCanonicalSucursal(getActiveClientSucursalHeader()) ??
+    'OCCIDENTE';
+
+  const normalizedRegionLabel = canonicalSucursal === 'CENTRO' ? 'Centro' : 'Occidente';
+  const enrichedFallbackComments = {
+    ...fallbackComments,
+    sucursal: canonicalSucursal,
+    region: normalizedRegionLabel,
+  };
+
+  const baseInsertBody: Record<string, unknown> = {
     type: 'Degustacion',
     date: dateYmd,
     store: storeName,
     promoter: promoterName,
     product: productSummary,
-    region: sanitizeFdvText(fallbackComments.region, 40) || (canonicalSucursal === 'CENTRO' ? 'Centro' : 'Occidente'),
-    ...(canonicalSucursal ? { sucursal: canonicalSucursal } : {}),
-    ...(canonicalDegId ? { degustacion_key: canonicalDegId } : {}),
-    comments: JSON.stringify(fallbackComments),
-    creatorId: sanitizeFdvText(fallbackComments.vendedorId || fallbackComments.vendedor, 140) || promoterName,
+    comments: JSON.stringify(enrichedFallbackComments),
+    creatorId:
+      sanitizeFdvText(fallbackComments.vendedorId || fallbackComments.vendedor, 140) || promoterName,
     created_at: createdAt,
   };
 
-  const { data: inserted } = await client
+  const fullInsertBody: Record<string, unknown> = {
+    ...baseInsertBody,
+    sucursal: canonicalSucursal,
+    region: normalizedRegionLabel,
+    ...(canonicalDegId ? { degustacion_key: canonicalDegId.toLowerCase() } : {}),
+    ...(getSurveysLeidoTradeSupport() !== false
+      ? {
+          leido_trade: true,
+          visto_en_trade_at: String(fallbackComments.visto_en_trade_at || new Date().toISOString()),
+        }
+      : {}),
+    ...(getSurveysArchiveColumnsSupport() !== false
+      ? { en_historial: Boolean(fallbackComments.en_historial) }
+      : {}),
+  };
+
+  let insertRes = await client
     .from('surveys')
-    .insert(insertBody)
+    .insert(fullInsertBody)
     .select('id,type,date,store,promoter,product,comments,creatorId,created_at')
     .limit(1);
 
-  const createdRow = (inserted as unknown as RawSupabaseSurvey[] | null)?.[0];
-  return { targetId: createdRow?.id || null, existingRow: createdRow };
+  if (insertRes.error && isMissingColumnPostgrestError(insertRes.error)) {
+    const minimalWithSucursal: Record<string, unknown> = {
+      ...baseInsertBody,
+      sucursal: canonicalSucursal,
+    };
+    insertRes = await client
+      .from('surveys')
+      .insert(minimalWithSucursal)
+      .select('id,type,date,store,promoter,product,comments,creatorId,created_at')
+      .limit(1);
+
+    if (insertRes.error && isMissingColumnPostgrestError(insertRes.error)) {
+      insertRes = await client
+        .from('surveys')
+        .insert(baseInsertBody)
+        .select('id,type,date,store,promoter,product,comments,creatorId,created_at')
+        .limit(1);
+    }
+  }
+
+  // Carrera idempotente (23505 en degustacion_key): recuperar la fila ya creada
+  if (
+    insertRes.error &&
+    (String(insertRes.error.code || '') === '23505' ||
+      /duplicate key|unique constraint/i.test(String(insertRes.error.message || '')))
+  ) {
+    const winner = await lookupExistingByCanonicalKey();
+    if (winner?.id) {
+      return { targetId: winner.id, existingRow: winner };
+    }
+  }
+
+  if (insertRes.error) {
+    throw new Error(
+      `No se pudo materializar la solicitud del vendedor en Supabase (${canonicalSucursal}): ${insertRes.error.message}`
+    );
+  }
+
+  const createdRow = (insertRes.data as unknown as RawSupabaseSurvey[] | null)?.[0];
+  if (!createdRow?.id) {
+    throw new Error(
+      `Supabase no devolvió confirmación al guardar la solicitud del vendedor (${canonicalSucursal}). Verifica permisos RLS de la sucursal activa.`
+    );
+  }
+  return { targetId: createdRow.id, existingRow: createdRow };
 }
 
 async function patchDegustacionSurveyRowViaSdk(
@@ -3828,6 +3973,23 @@ async function patchDegustacionSurveyRowViaSdk(
   if (!client) {
     throw new Error('Cliente oficial de Supabase no disponible.');
   }
+
+  const stripOptionalSurveyCols = (fields: Record<string, unknown>): Record<string, unknown> => {
+    const {
+      en_historial: _eh,
+      archivado_en: _ae,
+      motivo_archivo: _ma,
+      region: _reg,
+      sucursal: _suc,
+      ...core
+    } = fields;
+    void _eh;
+    void _ae;
+    void _ma;
+    void _reg;
+    void _suc;
+    return core;
+  };
 
   const useReadCols = getSurveysLeidoTradeSupport() !== false;
   if (useReadCols) {
@@ -3851,17 +4013,29 @@ async function patchDegustacionSurveyRowViaSdk(
     }
 
     if (isMissingColumnPostgrestError(error)) {
-      setSurveysLeidoTradeSupport(false);
+      if (/leido_trade|visto_en_trade_at/i.test(`${error.message || ''} ${error.details || ''}`)) {
+        setSurveysLeidoTradeSupport(false);
+      }
     } else {
       throw new Error(`No se pudo actualizar la degustación en Supabase: ${error.message}`);
     }
   }
 
-  const { data, error } = await client
+  let { data, error } = await client
     .from('surveys')
     .update(baseFields)
     .eq('id', targetSurveyId)
     .select('id,type,date,store,promoter,product,comments,creatorId,created_at');
+
+  if (error && isMissingColumnPostgrestError(error)) {
+    const retryCore = await client
+      .from('surveys')
+      .update(stripOptionalSurveyCols(baseFields))
+      .eq('id', targetSurveyId)
+      .select('id,type,date,store,promoter,product,comments,creatorId,created_at');
+    data = retryCore.data;
+    error = retryCore.error;
+  }
 
   if (error) {
     throw new Error(`No se pudo actualizar la degustación en Supabase: ${error.message}`);
@@ -3889,8 +4063,10 @@ export async function markSupabaseDegustacionAsRead(
 
   let baseComments = existingRawComments ? safeParseJson<Record<string, any>>(existingRawComments) : undefined;
   let existingRow: RawSupabaseSurvey | undefined;
+  const isVirtualExternalId =
+    isVirtualFdvRenderSurveyId(surveyId) || isVirtualImpulsoSurveyId(surveyId);
 
-  if (!baseComments && client && !isVirtualFdvRenderSurveyId(surveyId)) {
+  if (!baseComments && client && !isVirtualExternalId) {
     const { data } = await client
       .from('surveys')
       .select('id,type,date,store,promoter,product,comments,creatorId,created_at')
@@ -3912,7 +4088,7 @@ export async function markSupabaseDegustacionAsRead(
     visto_en_trade_at: isoNow,
   };
 
-  if (isVirtualFdvRenderSurveyId(surveyId)) {
+  if (isVirtualExternalId) {
     emitLocalDegustacionSurveyEvent('UPDATE', {
       id: surveyId,
       type: 'Degustacion',
@@ -3962,6 +4138,7 @@ async function syncStatusBackToFdvPlanificadorRender(
     estado: 'APROBADA' | 'RECHAZADA' | 'REALIZADA' | 'SOLICITADA';
     promotoraAsignada?: string;
     notasTradeMarketing?: string;
+    sucursal?: string;
   }
 ): Promise<void> {
   await syncDecisionToFdvPlanificadorRender(canonicalDegId, payload, {
@@ -3990,8 +4167,9 @@ export async function updateSupabaseDegustacionStatus(
     eventDateYmd?: string;
     isStrictAdmin?: boolean;
     region?: string;
+    sucursal?: string;
   }
-): Promise<void> {
+): Promise<{ surveyId: string | null }> {
   assertSupabaseConfigured();
   const safeBaseComments = safeParseJson<Record<string, any>>(updates.rawComments ?? {});
   assertCanMutateTastingByWeekCycle({
@@ -4016,6 +4194,36 @@ export async function updateSupabaseDegustacionStatus(
       ? sanitizeFdvText(updates.promotoraEmail, 160).toLowerCase()
       : undefined;
 
+  const resolvedCanonicalSucursal =
+    normalizeCanonicalSucursal(
+      updates.sucursal ??
+        updates.region ??
+        safeBaseComments.sucursal ??
+        safeBaseComments.region
+    ) ??
+    inferCanonicalSucursalFromText(
+      [
+        safeBaseComments.client,
+        safeBaseComments.cliente,
+        safeBaseComments.store,
+        safeBaseComments.zona,
+        safeBaseComments.ruta,
+        safeBaseComments.estadoGeo,
+      ]
+        .filter(Boolean)
+        .join(' ')
+    ) ??
+    normalizeCanonicalSucursal(getActiveClientSucursalHeader()) ??
+    undefined;
+  const resolvedRegionLabel =
+    resolvedCanonicalSucursal === 'CENTRO'
+      ? 'Centro'
+      : resolvedCanonicalSucursal === 'OCCIDENTE'
+        ? 'Occidente'
+        : updates.region
+          ? sanitizeFdvText(updates.region, 40)
+          : undefined;
+
   const updatedComments = {
     ...safeBaseComments,
     estado: updates.estado,
@@ -4039,7 +4247,8 @@ export async function updateSupabaseDegustacionStatus(
     ...(updates.salesAssisted !== undefined ? { salesAssisted: updates.salesAssisted } : {}),
     ...(updates.acceptanceRate !== undefined ? { acceptanceRate: updates.acceptanceRate } : {}),
     ...(updates.insumosCalculados !== undefined ? { insumosCalculados: updates.insumosCalculados } : {}),
-    ...(updates.region ? { region: sanitizeFdvText(updates.region, 40) } : {}),
+    ...(resolvedCanonicalSucursal ? { sucursal: resolvedCanonicalSucursal } : {}),
+    ...(resolvedRegionLabel ? { region: resolvedRegionLabel } : {}),
   };
 
   const resolved = await resolveOrMaterializeDegustacionSurveyRow(
@@ -4048,27 +4257,45 @@ export async function updateSupabaseDegustacionStatus(
     updatedComments
   );
 
-  let updatedRow: RawSupabaseSurvey | null = null;
-  if (resolved.targetId) {
-    updatedRow = await patchDegustacionSurveyRowViaSdk(
-      resolved.targetId,
-      {
-        ...(cleanPromotora ? { promoter: cleanPromotora } : {}),
-        ...(updates.region ? { region: sanitizeFdvText(updates.region, 40) } : {}),
-        comments: JSON.stringify(updatedComments),
-      },
-      String(updatedComments.visto_en_trade_at)
-    );
+  if (!resolved.targetId) {
+    throw new Error('No se pudo localizar ni crear el registro de degustación en Supabase.');
   }
+
+  const isNegativeTerminal =
+    updates.estado === 'NO_AUTORIZADA' ||
+    updates.estado === 'RECHAZADA' ||
+    updates.estado === 'CANCELADA';
+
+  const patchPayload: Record<string, unknown> = {
+    ...(cleanPromotora ? { promoter: cleanPromotora } : {}),
+    ...(resolvedRegionLabel ? { region: resolvedRegionLabel } : {}),
+    ...(resolvedCanonicalSucursal ? { sucursal: resolvedCanonicalSucursal } : {}),
+    ...(isNegativeTerminal && getSurveysArchiveColumnsSupport() !== false
+      ? {
+          en_historial: true,
+          archivado_en: isoNow,
+          motivo_archivo: updates.estado,
+        }
+      : {}),
+    comments: JSON.stringify(updatedComments),
+  };
+
+  const updatedRow = await patchDegustacionSurveyRowViaSdk(
+    resolved.targetId,
+    patchPayload,
+    String(updatedComments.visto_en_trade_at)
+  );
 
   emitLocalDegustacionSurveyEvent(
     'UPDATE',
     updatedRow || {
       ...(resolved.existingRow || {}),
-      id: resolved.targetId || surveyId,
+      id: resolved.targetId,
       type: 'Degustacion',
       leido_trade: true,
       visto_en_trade_at: String(updatedComments.visto_en_trade_at),
+      ...(resolvedCanonicalSucursal ? { sucursal: resolvedCanonicalSucursal } : {}),
+      ...(resolvedRegionLabel ? { region: resolvedRegionLabel } : {}),
       comments: JSON.stringify(updatedComments),
     }
   );
@@ -4082,7 +4309,7 @@ export async function updateSupabaseDegustacionStatus(
       notasTradeMarketing:
         updates.estado === 'APROBADA' && cleanPromotora
           ? `Aprobada en Trade Marketing. Promotora asignada: ${cleanPromotora}.`
-          : updates.estado === 'NO_AUTORIZADA' || updates.estado === 'CANCELADA'
+          : updates.estado === 'NO_AUTORIZADA' || updates.estado === 'CANCELADA' || updates.estado === 'RECHAZADA'
             ? 'No autorizada por Coordinación de Trade Marketing.'
             : undefined,
     });
@@ -4100,11 +4327,14 @@ export async function updateSupabaseDegustacionStatus(
   void syncStatusBackToFdvPlanificadorRender(canonicalDegId, {
     estado: fdvEstado,
     promotoraAsignada: cleanPromotora,
+    ...(resolvedCanonicalSucursal ? { sucursal: resolvedCanonicalSucursal } : {}),
     notasTradeMarketing:
       updates.estado === 'APROBADA' && cleanPromotora
         ? `Aprobada en Trade Marketing. Promotora asignada: ${cleanPromotora}.`
         : undefined,
   });
+
+  return { surveyId: resolved.targetId };
 }
 
 /**
@@ -4139,7 +4369,7 @@ export async function assignSupabaseDegustacionPromotora(
     sanitizeFdvText(safeBaseComments.estado || safeBaseComments.status, 40).toUpperCase() ||
     'SOLICITADA';
 
-  const updatedComments = {
+  const updatedComments: Record<string, any> = {
     ...safeBaseComments,
     promotoraAsignada: isUnassigned ? '' : cleanPromotora,
     promoter: cleanPromotora,
@@ -4188,9 +4418,23 @@ export async function assignSupabaseDegustacionPromotora(
           ? 'RECHAZADA'
           : 'SOLICITADA';
 
+  const assignSucursal =
+    normalizeCanonicalSucursal(updatedComments.sucursal ?? updatedComments.region) ??
+    normalizeCanonicalSucursal(getActiveClientSucursalHeader()) ??
+    undefined;
+
+  const impulsoIdEnvio = extractImpulsoIdEnvio(surveyId, updatedComments);
+  if (impulsoIdEnvio && (fdvEstado === 'APROBADA' || fdvEstado === 'REALIZADA')) {
+    void syncDecisionToImpulsosVendedores(impulsoIdEnvio, {
+      estado: fdvEstado === 'REALIZADA' ? 'COMPLETADA' : 'APROBADA',
+      promotoraAsignada: isUnassigned ? '' : cleanPromotora,
+    });
+  }
+
   void syncStatusBackToFdvPlanificadorRender(canonicalDegId, {
     estado: fdvEstado,
     promotoraAsignada: isUnassigned ? '' : cleanPromotora,
+    ...(assignSucursal ? { sucursal: assignSucursal } : {}),
   });
 }
 
@@ -4199,6 +4443,7 @@ const inFlightDegustacionTokens = new Set<string>();
 
 export interface CreateSellerDegustacionParams {
   degustacionId?: string;
+  sucursal?: string;
   sellerName: string;
   storeName: string;
   clienteCodigo?: string;
@@ -4308,12 +4553,21 @@ export async function createSupabaseSellerDegustacionRequest(
       sanitizeFdvText(params.notasTradeMarketing, 500) ||
       'Solicitud agendada desde FDV. Pendiente de revisión y asignación en Trade Marketing.';
 
+    const canonicalSucursal =
+      normalizeCanonicalSucursal(params.sucursal) ??
+      inferCanonicalSucursalFromText(`${storeName} ${zone} ${params.address || ''}`) ??
+      normalizeCanonicalSucursal(getActiveClientSucursalHeader()) ??
+      'OCCIDENTE';
+    const regionLabel = canonicalSucursal === 'CENTRO' ? 'Centro' : 'Occidente';
+
     // Payload íntegro 100% compatible con los 35+ campos de FDV Planificador + trazabilidad de lectura
     const commentsPayload = {
       isTasting: true,
       source: 'vendedor_app',
       degustacionId,
       id: degustacionId,
+      sucursal: canonicalSucursal,
+      region: regionLabel,
       client: storeName,
       cliente: storeName,
       clienteCodigo,
@@ -4365,6 +4619,8 @@ export async function createSupabaseSellerDegustacionRequest(
       comments: JSON.stringify(commentsPayload),
       creatorId: sellerName,
       created_at: isoNow,
+      sucursal: canonicalSucursal,
+      region: regionLabel,
     };
 
     let createdRow: RawSupabaseSurvey | undefined;
@@ -4421,11 +4677,24 @@ export async function createSupabaseSellerDegustacionRequest(
     }
 
     if (!createdRow && getSurveysLeidoTradeSupport() === false) {
-      const { data, error } = await client
+      let { data, error } = await client
         .from('surveys')
         .insert(baseBody)
         .select('id,type,date,store,promoter,product,comments,creatorId,created_at')
         .limit(1);
+
+      if (error && isMissingColumnPostgrestError(error)) {
+        const { sucursal: _s, region: _r, ...minimalLegacyBody } = baseBody;
+        void _s;
+        void _r;
+        const retryLegacy = await client
+          .from('surveys')
+          .insert(minimalLegacyBody)
+          .select('id,type,date,store,promoter,product,comments,creatorId,created_at')
+          .limit(1);
+        data = retryLegacy.data;
+        error = retryLegacy.error;
+      }
 
       if (error) {
         throw new Error(`No se pudo crear la solicitud en Supabase: ${error.message}`);

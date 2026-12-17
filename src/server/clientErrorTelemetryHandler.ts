@@ -13,6 +13,26 @@ export const CLIENT_ERROR_CATEGORIES = [
 
 export type ClientErrorCategory = (typeof CLIENT_ERROR_CATEGORIES)[number];
 
+export const CLIENT_ERROR_CODES = [
+  'CHUNK_LOAD',
+  'DOM_RECONCILE',
+  'REALTIME_SUBSCRIBE',
+  'STORAGE_BLOCKED',
+  'TYPE_NULL_ACCESS',
+  'RANGE_INVALID',
+  'NETWORK_FETCH',
+  'UNKNOWN_RENDER',
+] as const;
+
+export type ClientErrorDiagnosticCode = (typeof CLIENT_ERROR_CODES)[number];
+
+function sanitizeIdentifierToken(raw: unknown, maxLen: number): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(trimmed)) return undefined;
+  return trimmed.slice(0, maxLen) || undefined;
+}
+
 /**
  * Normaliza una ruta de navegador para observabilidad sin PII ni tokens:
  * descarta querystring/fragmento y enmascara UUIDs o identificadores largos.
@@ -62,6 +82,10 @@ export const clientErrorPayloadSchema = z.object({
     .trim()
     .regex(/^ERR-[A-Z0-9]{4,16}-[A-Z0-9]{4}$/),
   category: z.enum(CLIENT_ERROR_CATEGORIES),
+  errorCode: z.enum(CLIENT_ERROR_CODES).optional(),
+  errorName: z.string().max(40).optional(),
+  componentHint: z.string().max(64).optional(),
+  autoRecovered: z.boolean().optional(),
   routePath: z.string().max(240).optional().default('/'),
   section: z.string().max(64).optional(),
   buildId: z.string().max(64).optional(),
@@ -90,9 +114,16 @@ export function createClientErrorTelemetryHandler(deps?: { logger?: Logger }) {
     }
 
     const data = parsed.data;
+    const safeErrorName = sanitizeIdentifierToken(data.errorName, 32);
+    const safeComponentHint = sanitizeIdentifierToken(data.componentHint, 48);
+
     logger.error('client_ui_error_boundary', {
       errorId: data.errorId,
       category: data.category,
+      ...(data.errorCode ? { errorCode: data.errorCode } : {}),
+      ...(safeErrorName ? { errorName: safeErrorName } : {}),
+      ...(safeComponentHint ? { componentHint: safeComponentHint } : {}),
+      ...(typeof data.autoRecovered === 'boolean' ? { autoRecovered: data.autoRecovered } : {}),
       routePath: sanitizeClientRoutePath(data.routePath),
       section: sanitizeShortToken(data.section, 48) ?? 'global',
       buildId: sanitizeShortToken(data.buildId, 48) ?? 'unknown',

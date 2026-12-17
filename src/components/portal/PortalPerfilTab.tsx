@@ -78,7 +78,7 @@ export const PortalPerfilTab: React.FC<PortalPerfilTabProps> = ({
             <span>Degustaciones Asignadas</span>
           </div>
           <span className="text-[10px] font-mono font-bold text-zinc-400">
-            {routes.length} programada(s)
+            {safeRoutes.length} programada(s)
           </span>
         </div>
 

@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { DegustacionNotificationItem, DegustacionToastAlert } from '../types';
 import { getSupabaseRealtimeClient } from '../services/supabaseClient';
 import {
+  createUniqueRealtimeTopic,
+  runRealtimeSubscriptionSafely,
+  safeRemoveSupabaseChannel,
+} from '../utils/supabaseRealtimeSafe';
+import {
   DEGUSTACION_SURVEY_LOCAL_EVENT,
   fetchUnreadDegustacionNotifications,
   markAllSupabaseDegustacionesAsRead,
@@ -556,53 +561,61 @@ export function useDegustacionesNotifications(
 
     controller.start({ runImmediateIfVisible: true });
 
-    const channel = supabase
-      .channel('trade-marketing-degustaciones-realtime')
-      .on(
-        'postgres_changes',
-        {
-          event: 'INSERT',
-          schema: 'public',
-          table: 'surveys',
-          filter: 'type=eq.Degustacion',
-        },
-        (payload) => {
-          handleIncomingInsertRow(payload.new as RawSupabaseSurvey, true);
+    const channel = runRealtimeSubscriptionSafely(
+      () =>
+        supabase
+          .channel(createUniqueRealtimeTopic('trade-marketing-degustaciones-realtime'))
+          .on(
+            'postgres_changes',
+            {
+              event: 'INSERT',
+              schema: 'public',
+              table: 'surveys',
+              filter: 'type=eq.Degustacion',
+            },
+            (payload) => {
+              handleIncomingInsertRow(payload.new as RawSupabaseSurvey, true);
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'surveys',
+              filter: 'type=eq.Degustacion',
+            },
+            (payload) => {
+              handleIncomingUpdateRow(payload.new as RawSupabaseSurvey);
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: 'DELETE',
+              schema: 'public',
+              table: 'surveys',
+            },
+            (payload) => {
+              const deletedId = (payload.old as { id?: string } | undefined)?.id;
+              if (deletedId && isMountedRef.current) {
+                setUnreadItems((prev) => prev.filter((item) => item.id !== deletedId));
+              }
+            }
+          )
+          .subscribe((status) => {
+            if (!isMountedRef.current) return;
+            setIsRealtimeConnected(status === 'SUBSCRIBED');
+            if (status === 'SUBSCRIBED' && hasCompletedInitialLoadRef.current) {
+              void controller.triggerSync({ forceImmediate: false, isBackgroundDelta: true });
+            }
+          }),
+      () => {
+        if (isMountedRef.current) {
+          setIsRealtimeConnected(false);
         }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'surveys',
-          filter: 'type=eq.Degustacion',
-        },
-        (payload) => {
-          handleIncomingUpdateRow(payload.new as RawSupabaseSurvey);
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: 'DELETE',
-          schema: 'public',
-          table: 'surveys',
-        },
-        (payload) => {
-          const deletedId = (payload.old as { id?: string } | undefined)?.id;
-          if (deletedId && isMountedRef.current) {
-            setUnreadItems((prev) => prev.filter((item) => item.id !== deletedId));
-          }
-        }
-      )
-      .subscribe((status) => {
-        if (!isMountedRef.current) return;
-        setIsRealtimeConnected(status === 'SUBSCRIBED');
-        if (status === 'SUBSCRIBED' && hasCompletedInitialLoadRef.current) {
-          void controller.triggerSync({ forceImmediate: false, isBackgroundDelta: true });
-        }
-      });
+      }
+    );
 
     // Puente instantáneo local en la misma pestaña (deduplicado por id + degustacionId)
     const handleLocalBridge = (ev: Event) => {
@@ -643,7 +656,7 @@ export function useDegustacionesNotifications(
       }
       toastTimeoutsRef.current.forEach((t) => clearTimeout(t));
       toastTimeoutsRef.current.clear();
-      void supabase.removeChannel(channel);
+      safeRemoveSupabaseChannel(supabase, channel);
     };
   }, [
     handleIncomingInsertRow,

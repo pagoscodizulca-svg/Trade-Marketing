@@ -73,7 +73,10 @@ import {
 import { AttendanceEvidenceSubTab } from './AttendanceEvidenceSubTab';
 import { PriceComparisonReportSubTab } from './PriceComparisonReportSubTab';
 import { RegionalPdvLinkModal } from '../admin/RegionalPdvLinkModal';
-import { inferCanonicalSucursalFromText } from '../../utils/regionalSyncClassifier';
+import {
+  inferCanonicalSucursalFromText,
+  normalizeCanonicalSucursal,
+} from '../../utils/regionalSyncClassifier';
 import { AnimatedTabContainer } from '../ui/AnimatedTabContainer';
 import { buildDailyPromotoraAttendanceViewModels } from '../../services/attendanceEvidencesService';
 import { signPortalStoragePathsBatch } from '../../services/promotoraCampoService';
@@ -110,6 +113,8 @@ import {
   StaffCategory,
 } from '../../services/supabaseModule1';
 import {
+  isVirtualFdvRenderSurveyId,
+  isVirtualImpulsoSurveyId,
   resolveFdvRequestLifecycle,
   sanitizeExternalHttpsUrl,
 } from '../../services/fdvDegustacionesAdapter';
@@ -704,10 +709,16 @@ export const FieldPromotoraView: React.FC = () => {
     const combined = [...normalizedLocal, ...synchronizedScheduleItems];
     if (!activeCanonicalSucursal) return combined;
     return combined.filter((item) => {
-      const inferred = inferCanonicalSucursalFromText(
-        `${item.storeName ?? ''} ${item.zone ?? ''} ${item.rawComments?.sucursal ?? ''} ${item.rawComments?.region ?? ''}`
+      const inferredStore = inferCanonicalSucursalFromText(item.storeName);
+      const explicitBranch = normalizeCanonicalSucursal(
+        item.rawComments?.sucursal ?? item.rawComments?.region
       );
-      return !inferred || inferred === activeCanonicalSucursal;
+      const inferredZone = inferCanonicalSucursalFromText(item.zone);
+      const effectiveItemBranch =
+        inferredStore === 'CENTRO'
+          ? 'CENTRO'
+          : explicitBranch ?? inferredStore ?? inferredZone;
+      return !effectiveItemBranch || effectiveItemBranch === activeCanonicalSucursal;
     });
   }, [
     localSellerRequests,
@@ -1724,7 +1735,11 @@ export const FieldPromotoraView: React.FC = () => {
         });
       }
 
-      if (originSurveyId) {
+      const isExternalSellerSurvey =
+        Boolean(originSurveyId) ||
+        isVirtualImpulsoSurveyId(item.id) ||
+        isVirtualFdvRenderSurveyId(item.id);
+      if (isExternalSellerSurvey) {
         void assignSupabaseDegustacionPromotora(item.id, validatedPromotora, item.rawComments, {
           eventDateYmd: item.date,
           isStrictAdmin,
@@ -1846,32 +1861,56 @@ export const FieldPromotoraView: React.FC = () => {
         lecheGrams: suppliesPreview.lecheGrams,
       };
 
-      // 1) Actualizar estado verificado en `public.surveys` (.update().select()) -> dispara Trigger 1 -> Módulo 2 -> Trigger 2 (Ruta + Chofer Occidente)
-      if (originSurveyId || item.source !== 'carga_multiformato') {
-        await updateSupabaseDegustacionStatus(item.id, {
+      const resolvedApprovalSucursal =
+        normalizeCanonicalSucursal(
+          item.rawComments?.sucursal ?? item.rawComments?.region ?? activeCanonicalSucursal
+        ) ??
+        inferCanonicalSucursalFromText(`${item.storeName ?? ''} ${item.zone ?? ''}`) ??
+        'OCCIDENTE';
+      const resolvedApprovalRegionLabel =
+        resolvedApprovalSucursal === 'CENTRO' ? 'Centro' : 'Occidente';
+
+      // 1) Actualizar estado verificado en `public.surveys` (.update().select()) -> dispara Trigger 1 -> Módulo 2 -> Trigger 2 (Ruta + Chofer multisede)
+      let effectiveSurveyId = originSurveyId;
+      if (
+        originSurveyId ||
+        isVirtualImpulsoSurveyId(item.id) ||
+        isVirtualFdvRenderSurveyId(item.id) ||
+        item.source !== 'carga_multiformato'
+      ) {
+        const persistedMeta = await updateSupabaseDegustacionStatus(item.id, {
           estado: 'APROBADA',
           promotoraAsignada: finalAssignedPromotora,
           promotoraEmail,
-          region: 'Occidente',
+          sucursal: resolvedApprovalSucursal,
+          region: resolvedApprovalRegionLabel,
           insumosCalculados: insumosPayload,
           rawComments: {
             ...(item.rawComments || {}),
+            client: item.storeName,
+            store: item.storeName,
+            product: item.productName,
             fecha: item.date,
+            date: item.date,
             turno: item.shift,
             zona: item.zone,
             clienteCodigo: item.clienteCodigo,
             vendedor: item.sellerApplicant,
             cantidad: item.requestedQty || item.fillQuantityInput || 1,
-            region: 'Occidente',
+            sucursal: resolvedApprovalSucursal,
+            region: resolvedApprovalRegionLabel,
           },
           eventDateYmd: item.date,
           isStrictAdmin,
         });
+        if (isValidUuid(persistedMeta?.surveyId)) {
+          effectiveSurveyId = persistedMeta.surveyId;
+        }
       }
 
       // 2) Confirmar fila idempotente en `public.cronograma_degustaciones` (0 duplicados) y disparar Trigger 2 si aplica
       const syncCronograma = await syncApprovedOccidenteDegustacionToModule2({
-        surveyId: originSurveyId,
+        surveyId: effectiveSurveyId,
         cronogramaId: targetCronogramaId,
         fecha: item.date,
         turno:
@@ -1891,11 +1930,11 @@ export const FieldPromotoraView: React.FC = () => {
         promotoraEmail,
         observaciones: item.notes,
         insumosCalculados: insumosPayload,
-        sucursal: activeCanonicalSucursal,
+        sucursal: resolvedApprovalSucursal,
       });
 
       upsertVisitFromApprovedTasting({
-        solicitudId: item.id,
+        solicitudId: effectiveSurveyId || item.id,
         cronogramaId: syncCronograma.cronograma_id,
         degustacionId: item.degustacionId,
         date: item.date,
@@ -1949,7 +1988,9 @@ export const FieldPromotoraView: React.FC = () => {
       });
 
       showToast(
-        `Degustación aprobada y despachada a Módulo 2, Ruta de ${finalAssignedPromotora} y Chofer Occidente (${item.storeName}).`
+        `Degustación aprobada y despachada a Módulo 2, Ruta de ${finalAssignedPromotora} y Chofer ${
+          resolvedApprovalSucursal === 'CENTRO' ? 'Centro / Valencia' : 'Occidente'
+        } (${item.storeName}).`
       );
     } catch (err) {
       showToast(
@@ -2026,14 +2067,44 @@ export const FieldPromotoraView: React.FC = () => {
         setSelectedTastingDetail(null);
       }
 
-      if (originSurveyId && (target?.rawComments || !String(id).startsWith('vis_'))) {
-        void updateSupabaseDegustacionStatus(id, {
+      const isVirtualExternalSellerItem =
+        isVirtualImpulsoSurveyId(id) || isVirtualFdvRenderSurveyId(id);
+      const shouldPersistSurveyRejection =
+        (Boolean(originSurveyId) || isVirtualExternalSellerItem) &&
+        (Boolean(target?.rawComments) || !String(id).startsWith('vis_'));
+
+      if (shouldPersistSurveyRejection) {
+        const resolvedRejectSucursal =
+          normalizeCanonicalSucursal(
+            target?.rawComments?.sucursal ??
+              target?.rawComments?.region ??
+              activeCanonicalSucursal
+          ) ??
+          inferCanonicalSucursalFromText(`${target?.storeName ?? ''} ${target?.zone ?? ''}`) ??
+          'OCCIDENTE';
+        const resolvedRejectRegionLabel =
+          resolvedRejectSucursal === 'CENTRO' ? 'Centro' : 'Occidente';
+
+        await updateSupabaseDegustacionStatus(id, {
           estado: targetEstado,
-          rawComments: target?.rawComments,
+          sucursal: resolvedRejectSucursal,
+          region: resolvedRejectRegionLabel,
+          rawComments: {
+            ...(target?.rawComments || {}),
+            ...(target?.storeName ? { client: target.storeName, store: target.storeName } : {}),
+            ...(target?.productName ? { product: target.productName } : {}),
+            ...(target?.date ? { date: target.date, fecha: target.date } : {}),
+            ...(target?.sellerApplicant ? { vendedor: target.sellerApplicant } : {}),
+            ...(target?.zone ? { zona: target.zone } : {}),
+            sucursal: resolvedRejectSucursal,
+            region: resolvedRejectRegionLabel,
+          },
           eventDateYmd: target?.date,
           isStrictAdmin,
-        }).catch(() => {});
+        });
       }
+
+      void refreshSupabaseData();
 
       showToast(
         wasRemovedFromSchedule

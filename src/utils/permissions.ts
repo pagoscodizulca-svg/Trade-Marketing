@@ -9,6 +9,7 @@ import {
   normalizeManagedUserRole,
   type ManagedUserRole,
 } from '../services/userManagementService';
+import { isCanonicalSucursal } from './regionalSyncClassifier';
 
 export type DashboardModuleId =
   | 'promotoras'
@@ -103,7 +104,10 @@ export function canBypassFieldGeofence(
  *   EXIGE una región asignada (`regionId` UUID o `sucursal` operativa); sin región -> fail-closed.
  */
 export function hasAssignedRegionalScope(
-  profile: Pick<VerifiedAuthProfile, 'iamRole' | 'sucursal' | 'regionId'> | null | undefined
+  profile:
+    | Pick<VerifiedAuthProfile, 'iamRole' | 'sucursal' | 'regionId' | 'canonicalSucursal'>
+    | null
+    | undefined
 ): boolean {
   if (!profile || !profile.iamRole) return false;
   if (isSuperAdminProfile(profile)) return true;
@@ -111,10 +115,15 @@ export function hasAssignedRegionalScope(
     return (
       profile.sucursal === 'GLOBAL' ||
       isOperativeSucursal(profile.sucursal) ||
+      isCanonicalSucursal(profile.canonicalSucursal) ||
       Boolean(profile.regionId)
     );
   }
-  return isOperativeSucursal(profile.sucursal) || Boolean(profile.regionId);
+  return (
+    isOperativeSucursal(profile.sucursal) ||
+    isCanonicalSucursal(profile.canonicalSucursal) ||
+    Boolean(profile.regionId)
+  );
 }
 
 /** Solo el Administrador General (`super_admin`) puede crear/editar/desactivar `productos` maestros. */

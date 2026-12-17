@@ -34,6 +34,8 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /error loading dynamically imported module/i,
   /dynamically imported module/i,
   /expected a javascript(?:-or-wasm)? module script/i,
+  /unexpected token\s*['"]?</i,
+  /fetchevent\.respondwith received an error/i,
   /chunkloaderror/i,
   /loading chunk [\w-]+ failed/i,
   /loading css chunk [\w-]+ failed/i,

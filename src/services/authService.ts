@@ -492,6 +492,22 @@ export async function findActivePromotoraInStaff(
           }
         }
       } catch {
+        // Continúa a búsqueda por columna `email`
+      }
+
+      try {
+        const { data: emailRows, error: emailColErr } = await client
+          .from('promotoras')
+          .select('*')
+          .ilike('email', normalizedEmail)
+          .limit(5);
+        if (!emailColErr && Array.isArray(emailRows) && emailRows.length > 0) {
+          for (const rawRow of emailRows as Array<Record<string, unknown>>) {
+            const hit = parsePromotoraRow(rawRow);
+            if (hit) return hit;
+          }
+        }
+      } catch {
         // Continúa a tabla staff legada
       }
     }
@@ -531,7 +547,14 @@ export async function findActivePromotoraInStaff(
             name: String(matched.name || '').trim(),
             email: normalizedEmail,
             sucursal: suc,
-            regionLabel: suc === 'VALENCIA' ? 'Valencia' : suc === 'ZULIA' ? 'Occidente' : null,
+            regionLabel:
+              suc === 'VALENCIA'
+                ? 'Valencia'
+                : suc === 'CENTRO' || suc === 'CAPITAL'
+                  ? 'Centro'
+                  : suc === 'ZULIA'
+                    ? 'Occidente'
+                    : null,
           };
         }
       }
@@ -560,7 +583,14 @@ export async function findActivePromotoraInStaff(
             name: String(data.name || '').trim(),
             email: rowEmail || normalizedEmail,
             sucursal: suc,
-            regionLabel: suc === 'VALENCIA' ? 'Valencia' : suc === 'ZULIA' ? 'Occidente' : null,
+            regionLabel:
+              suc === 'VALENCIA'
+                ? 'Valencia'
+                : suc === 'CENTRO' || suc === 'CAPITAL'
+                  ? 'Centro'
+                  : suc === 'ZULIA'
+                    ? 'Occidente'
+                    : null,
           };
         }
       }
@@ -743,20 +773,43 @@ export async function resolveVerifiedProfileWithStaffFallback(
 
         if (iamRole === 'promotora') {
           const activeStaff = await findActivePromotoraInStaff(base.userId, normalizedEmail);
+          const effectiveCanonical =
+            resolvedCanonicalSucursal ??
+            normalizeCanonicalSucursal(activeStaff?.sucursal ?? activeStaff?.regionLabel);
+          const effectiveSucursal: SucursalCodigo | null =
+            sucursal ??
+            activeStaff?.sucursal ??
+            (effectiveCanonical === 'CENTRO'
+              ? 'CENTRO'
+              : effectiveCanonical === 'OCCIDENTE'
+                ? 'ZULIA'
+                : null);
+          const effectiveAssignedRegions: AllowedRegionCode[] =
+            profileAssignedRegions.length > 0
+              ? profileAssignedRegions
+              : effectiveCanonical
+                ? [effectiveCanonical]
+                : [];
           return {
             ...base,
             email: activeStaff?.email || normalizedEmail,
             displayName: iamFullName || activeStaff?.name || base.displayName,
             appRole: 'promotora',
             iamRole: 'promotora',
-            sucursal: sucursal ?? activeStaff?.sucursal ?? null,
-            canonicalSucursal:
-              resolvedCanonicalSucursal ??
-              normalizeCanonicalSucursal(activeStaff?.sucursal ?? activeStaff?.regionLabel),
+            sucursal: effectiveSucursal,
+            canonicalSucursal: effectiveCanonical,
             esAdminNacional: false,
-            regionId,
-            assignedRegions: profileAssignedRegions,
-            assignedRegionLabels: profileAssignedRegionLabels,
+            regionId: regionId ?? activeStaff?.regionId ?? null,
+            regionLabel:
+              activeStaff?.regionLabel ??
+              base.regionLabel ??
+              (effectiveCanonical === 'CENTRO'
+                ? 'Centro'
+                : effectiveCanonical === 'OCCIDENTE'
+                  ? 'Occidente'
+                  : null),
+            assignedRegions: effectiveAssignedRegions,
+            assignedRegionLabels: effectiveAssignedRegions.map(formatOfficialRegionLabel),
             rawAppRole: 'promotora',
             legacyRole: 'promotora',
             staffId: activeStaff?.staffId ?? base.staffId,
@@ -1027,7 +1080,12 @@ export async function verifyActivePromotoraPortalAccess(session: Session | null)
 
   if (resolvedCorporate.iamRole === 'super_admin') {
     const client = getSupabaseClient();
-    client.realtime.setAuth(session.access_token);
+    setActiveClientSucursalHeader(null);
+    try {
+      client.realtime.setAuth(session.access_token);
+    } catch {
+      /* degradación segura si WebSocket no está disponible */
+    }
     return {
       profile: {
         ...resolvedCorporate,
@@ -1050,10 +1108,25 @@ export async function verifyActivePromotoraPortalAccess(session: Session | null)
     (resolvedCorporate.staffId || resolvedCorporate.sucursal || resolvedCorporate.canonicalSucursal)
   ) {
     const client = getSupabaseClient();
-    client.realtime.setAuth(session.access_token);
+    const resolvedHeaderSucursal: OperativeSucursal | null = isOperativeSucursal(
+      resolvedCorporate.sucursal
+    )
+      ? resolvedCorporate.sucursal
+      : resolvedCorporate.canonicalSucursal === 'CENTRO'
+        ? 'CENTRO'
+        : resolvedCorporate.canonicalSucursal === 'OCCIDENTE'
+          ? 'ZULIA'
+          : null;
+    setActiveClientSucursalHeader(resolvedHeaderSucursal);
+    try {
+      client.realtime.setAuth(session.access_token);
+    } catch {
+      /* degradación segura si WebSocket no está disponible */
+    }
     return {
       profile: {
         ...resolvedCorporate,
+        sucursal: resolvedCorporate.sucursal ?? resolvedHeaderSucursal,
         appRole: 'promotora',
         iamRole: 'promotora',
         rawAppRole: 'promotora',
@@ -1090,7 +1163,26 @@ export async function verifyActivePromotoraPortalAccess(session: Session | null)
   }
 
   const client = getSupabaseClient();
-  client.realtime.setAuth(session.access_token);
+  const fallbackCanonical =
+    normalizeCanonicalSucursal(activeStaff.sucursal ?? activeStaff.regionLabel) ??
+    base.canonicalSucursal ??
+    null;
+  const fallbackSucursal: SucursalCodigo | null =
+    activeStaff.sucursal ??
+    base.sucursal ??
+    (fallbackCanonical === 'CENTRO'
+      ? 'CENTRO'
+      : fallbackCanonical === 'OCCIDENTE'
+        ? 'ZULIA'
+        : null);
+  setActiveClientSucursalHeader(
+    fallbackSucursal && isOperativeSucursal(fallbackSucursal) ? fallbackSucursal : null
+  );
+  try {
+    client.realtime.setAuth(session.access_token);
+  } catch {
+    /* degradación segura si WebSocket no está disponible */
+  }
 
   return {
     profile: {
@@ -1098,11 +1190,8 @@ export async function verifyActivePromotoraPortalAccess(session: Session | null)
       email: activeStaff.email || normalizedEmail,
       appRole: 'promotora',
       iamRole: 'promotora',
-      sucursal: activeStaff.sucursal ?? base.sucursal,
-      canonicalSucursal:
-        normalizeCanonicalSucursal(activeStaff.sucursal ?? activeStaff.regionLabel) ??
-        base.canonicalSucursal ??
-        null,
+      sucursal: fallbackSucursal,
+      canonicalSucursal: fallbackCanonical,
       regionId: activeStaff.regionId ?? base.regionId ?? null,
       regionLabel: activeStaff.regionLabel ?? base.regionLabel ?? null,
       rawAppRole: 'promotora',

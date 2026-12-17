@@ -51,6 +51,7 @@ import {
 } from './src/server/cadenaLogoHandler';
 import { handleCreateFdvSolicitudDegustacion } from './src/server/fdvSolicitudesHandler';
 import { defaultFdvImpulsosBridgeHandlers } from './src/server/fdvImpulsosBridgeHandler';
+import { defaultFdvPlanificadorProxyHandlers } from './src/server/fdvPlanificadorProxyHandler';
 import {
   handleWeeklyTastingCutoffCron,
   requireCronSecretAuth,
@@ -450,6 +451,33 @@ app.post(
   fdvImpulsosWriteRateLimiter,
   requireCoordinatorOrAdminAuth,
   defaultFdvImpulsosBridgeHandlers.handleSyncImpulsoEstado
+);
+
+// Puente BFF autenticado (server-to-server) hacia FDV Planificador (dashboard-fdv-planificador.onrender.com)
+const fdvPlanificadorReadRateLimiter = createRateLimiter({
+  name: 'fdv-planificador-read',
+  windowMs: 60 * 1000,
+  maxRequests: 60,
+});
+
+const fdvPlanificadorWriteRateLimiter = createRateLimiter({
+  name: 'fdv-planificador-write',
+  windowMs: 60 * 1000,
+  maxRequests: 40,
+});
+
+app.get(
+  '/api/fdv/planificador-degustaciones',
+  fdvPlanificadorReadRateLimiter,
+  requireTorreControlAuth,
+  defaultFdvPlanificadorProxyHandlers.handleListPlanificadorDegustaciones
+);
+
+app.put(
+  '/api/fdv/planificador-degustaciones/:id',
+  fdvPlanificadorWriteRateLimiter,
+  requireCoordinatorOrAdminAuth,
+  defaultFdvPlanificadorProxyHandlers.handleSyncPlanificadorDecision
 );
 
 // ============================================================================

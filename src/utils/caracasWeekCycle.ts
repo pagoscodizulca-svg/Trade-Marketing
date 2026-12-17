@@ -189,6 +189,29 @@ export function extractCaracasWallClockParts(
     }
   }
 
+  if (
+    !Number.isInteger(year) ||
+    year < 1970 ||
+    year > 2100 ||
+    !Number.isInteger(month) ||
+    month < 1 ||
+    month > 12 ||
+    !Number.isInteger(day) ||
+    day < 1 ||
+    day > 31 ||
+    !Number.isFinite(hour) ||
+    hour < 0 ||
+    hour > 23 ||
+    !Number.isFinite(minute) ||
+    minute < 0 ||
+    minute > 59 ||
+    !Number.isFinite(second) ||
+    second < 0 ||
+    second > 59
+  ) {
+    return extractCaracasWallClockPartsUtc4Fallback(dt);
+  }
+
   const millisecond = dt.getUTCMilliseconds();
   const ymd = `${year}-${pad2(month)}-${pad2(day)}`;
 
@@ -529,7 +552,14 @@ export function getPastCaracasWeeksRange(
 export type TastingAuthorizationBadgeState = 'AUTORIZADA' | 'NO_AUTORIZADA' | 'PENDIENTE';
 
 export function getCaracasTodayYmd(instant?: Date | number | string): string {
-  return extractCaracasWallClockParts(instant !== undefined ? instant : getOfficialNowDate()).ymd;
+  if (instant !== undefined) {
+    return extractCaracasWallClockParts(instant).ymd;
+  }
+  try {
+    return extractCaracasWallClockParts(getOfficialNowDate()).ymd;
+  } catch {
+    return extractCaracasWallClockPartsUtc4Fallback(new Date()).ymd;
+  }
 }
 
 export function getMsUntilNextCaracasMidnight(

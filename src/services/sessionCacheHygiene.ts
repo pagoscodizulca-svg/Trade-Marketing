@@ -123,6 +123,15 @@ async function purgeSensitiveIndexedDbs(idb: IDBFactory | null | undefined): Pro
 
 const LEGACY_REGIONAL_TOKENS_REGEX = /\b(ZULIA|VALENCIA|ORIENTE|CAPITAL)\b/i;
 
+function getSafeBrowserStorage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window[kind] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Purga claves corruptas o desactualizadas en `localStorage` / `sessionStorage` que
  * conserven referencias legadas de 5 sedes (`ZULIA`, `VALENCIA`, `ORIENTE`, `CAPITAL`)
@@ -136,14 +145,10 @@ export function sanitizeLegacyRegionalStorage(options?: {
   const stores: Array<Storage | null | undefined> = [
     options?.localStorageImpl !== undefined
       ? options.localStorageImpl
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null,
+      : getSafeBrowserStorage('localStorage'),
     options?.sessionStorageImpl !== undefined
       ? options.sessionStorageImpl
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null,
+      : getSafeBrowserStorage('sessionStorage'),
   ];
 
   for (const store of stores) {
@@ -196,9 +201,7 @@ export async function purgeAllSessionCaches(
   const sessStore =
     options.sessionStorageImpl !== undefined
       ? options.sessionStorageImpl
-      : typeof window !== 'undefined'
-        ? window.sessionStorage
-        : null;
+      : getSafeBrowserStorage('sessionStorage');
   if (sessStore) {
     try {
       sessStore.clear();
@@ -213,9 +216,7 @@ export async function purgeAllSessionCaches(
   const locStore =
     options.localStorageImpl !== undefined
       ? options.localStorageImpl
-      : typeof window !== 'undefined'
-        ? window.localStorage
-        : null;
+      : getSafeBrowserStorage('localStorage');
   if (locStore) {
     try {
       const keys: string[] = [];

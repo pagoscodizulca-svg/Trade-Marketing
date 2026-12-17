@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ClipboardList, Loader2 } from 'lucide-react';
 import {
   createPortalConsumerSurvey,
@@ -33,7 +33,17 @@ export const PortalEncuestasTab: React.FC<PortalEncuestasTabProps> = ({
   onNotify,
   onActionQueuedOffline,
 }) => {
-  const [selectedProduct, setSelectedProduct] = useState<string>(products[0]?.nombre || '');
+  const safeClients = useMemo(
+    () => (Array.isArray(clients) ? clients.filter((c) => c && typeof c.nombre === 'string') : []),
+    [clients]
+  );
+  const safeProducts = useMemo(
+    () => (Array.isArray(products) ? products.filter((p) => p && typeof p.nombre === 'string') : []),
+    [products]
+  );
+  const safeActiveStore = String(activeStore ?? '');
+
+  const [selectedProduct, setSelectedProduct] = useState<string>(safeProducts[0]?.nombre || '');
   const [sabor, setSabor] = useState<number>(5);
   const [textura, setTextura] = useState<number>(5);
   const [intencionCompra, setIntencionCompra] = useState<
@@ -53,17 +63,17 @@ export const PortalEncuestasTab: React.FC<PortalEncuestasTabProps> = ({
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
 
   useEffect(() => {
-    if (!selectedProduct && products.length > 0) {
-      setSelectedProduct(products[0].nombre);
+    if (!selectedProduct && safeProducts.length > 0) {
+      setSelectedProduct(safeProducts[0].nombre);
     }
-  }, [products, selectedProduct]);
+  }, [safeProducts, selectedProduct]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting || isSubmittingRef.current) return;
     setSubmitError(null);
 
-    if (!activeStore.trim()) {
+    if (!safeActiveStore.trim()) {
       setSubmitError('Selecciona la tienda o punto de venta.');
       return;
     }
@@ -77,7 +87,7 @@ export const PortalEncuestasTab: React.FC<PortalEncuestasTabProps> = ({
     try {
       await createPortalConsumerSurvey({
         context,
-        store: activeStore.trim(),
+        store: safeActiveStore.trim(),
         product: selectedProduct.trim(),
         sabor,
         textura,
@@ -95,7 +105,7 @@ export const PortalEncuestasTab: React.FC<PortalEncuestasTabProps> = ({
         try {
           await enqueuePortalSurveyAction({
             id: clientSubmissionIdRef.current,
-            store: activeStore.trim(),
+            store: safeActiveStore.trim(),
             product: selectedProduct.trim(),
             sabor,
             textura,
@@ -165,19 +175,19 @@ export const PortalEncuestasTab: React.FC<PortalEncuestasTabProps> = ({
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="bg-[#0d0d0d] border border-neutral-800 rounded-2xl p-4 space-y-3 shadow-xl">
             <PortalStoreSelector
-              value={activeStore}
+              value={safeActiveStore}
               onChange={(store) => {
                 savePortalActiveStore(store);
                 onActiveStoreChange(store);
               }}
-              clients={clients}
+              clients={safeClients}
               label="TIENDA / LOCAL:"
               testIdPrefix="encuestas-store"
             />
             <PortalProductSelector
               value={selectedProduct}
               onChange={(prod) => setSelectedProduct(prod)}
-              products={products}
+              products={safeProducts}
               label="PRODUCTO IMPULSADO:"
               testIdPrefix="encuestas-product"
             />
@@ -352,7 +362,7 @@ export const PortalEncuestasTab: React.FC<PortalEncuestasTabProps> = ({
 
           <button
             type="submit"
-            disabled={isSubmitting || !activeStore.trim() || !selectedProduct.trim()}
+            disabled={isSubmitting || !safeActiveStore.trim() || !selectedProduct.trim()}
             className="w-full py-4 rounded-2xl bg-red-600 hover:bg-red-500 disabled:bg-neutral-800 disabled:text-neutral-500 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 cursor-pointer"
           >
             {isSubmitting ? (

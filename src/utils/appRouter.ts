@@ -88,8 +88,17 @@ export function pathForTab(tab: AppTab): string {
 
 export function navigateTo(path: string, replace = false): void {
   if (typeof window === 'undefined') return;
-  if (normalizePathname(window.location.pathname) === normalizePathname(path)) return;
-  if (replace) window.history.replaceState({}, '', path);
-  else window.history.pushState({}, '', path);
-  window.dispatchEvent(new PopStateEvent('popstate'));
+  try {
+    if (normalizePathname(window.location.pathname) === normalizePathname(path)) return;
+    if (replace) window.history.replaceState({}, '', path);
+    else window.history.pushState({}, '', path);
+    try {
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } catch {
+      window.dispatchEvent(new Event('popstate'));
+    }
+  } catch {
+    // WebViews restringidos (ej. iOS in-app browser) pueden lanzar SecurityError en History API;
+    // el estado React ya cambió de pestaña, así que degradamos sin tumbar la aplicación.
+  }
 }

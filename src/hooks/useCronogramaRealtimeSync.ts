@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { getSupabaseClient, isSupabaseConfigured } from '../services/supabaseClient';
+import {
+  createUniqueRealtimeTopic,
+  runRealtimeSubscriptionSafely,
+  safeRemoveSupabaseChannel,
+} from '../utils/supabaseRealtimeSafe';
 
 export interface UseCronogramaRealtimeSyncOptions {
   onRealtimeChange: () => void;
@@ -33,7 +38,7 @@ export function useCronogramaRealtimeSync({
       return;
     }
 
-    const client = getSupabaseClient();
+    let activeClient: ReturnType<typeof getSupabaseClient> | null = null;
     let debounceTimer: number | undefined;
     let hadDisconnect = false;
 
@@ -47,107 +52,117 @@ export function useCronogramaRealtimeSync({
       }, debounceMs);
     };
 
-    const channel = client
-      .channel('trade-cronograma-productos-realtime')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'cronograma_degustaciones',
-        },
-        () => {
-          scheduleSync();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'rutas_promotoras',
-        },
-        () => {
-          scheduleSync();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'inventory',
-        },
-        () => {
-          scheduleSync();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'prices',
-        },
-        () => {
-          scheduleSync();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'surveys',
-        },
-        () => {
-          scheduleSync();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'asistencias_jornada',
-        },
-        () => {
-          scheduleSync();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'asistencia_evidencias',
-        },
-        () => {
-          scheduleSync();
-        }
-      )
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          setIsRealtimeConnected(true);
-          if (hadDisconnect) {
-            hadDisconnect = false;
-            scheduleSync();
-          }
-        } else if (
-          status === 'CHANNEL_ERROR' ||
-          status === 'TIMED_OUT' ||
-          status === 'CLOSED'
-        ) {
-          setIsRealtimeConnected(false);
-          hadDisconnect = true;
-        }
-      });
+    const channel = runRealtimeSubscriptionSafely(
+      () => {
+        const client = getSupabaseClient();
+        activeClient = client;
+        return client
+          .channel(createUniqueRealtimeTopic('trade-cronograma-productos-realtime'))
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'cronograma_degustaciones',
+            },
+            () => {
+              scheduleSync();
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'rutas_promotoras',
+            },
+            () => {
+              scheduleSync();
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'inventory',
+            },
+            () => {
+              scheduleSync();
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'prices',
+            },
+            () => {
+              scheduleSync();
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'surveys',
+            },
+            () => {
+              scheduleSync();
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'asistencias_jornada',
+            },
+            () => {
+              scheduleSync();
+            }
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'asistencia_evidencias',
+            },
+            () => {
+              scheduleSync();
+            }
+          )
+          .subscribe((status) => {
+            if (status === 'SUBSCRIBED') {
+              setIsRealtimeConnected(true);
+              if (hadDisconnect) {
+                hadDisconnect = false;
+                scheduleSync();
+              }
+            } else if (
+              status === 'CHANNEL_ERROR' ||
+              status === 'TIMED_OUT' ||
+              status === 'CLOSED'
+            ) {
+              setIsRealtimeConnected(false);
+              hadDisconnect = true;
+            }
+          });
+      },
+      () => {
+        setIsRealtimeConnected(false);
+        hadDisconnect = true;
+      }
+    );
 
     return () => {
       if (debounceTimer !== undefined) {
         window.clearTimeout(debounceTimer);
       }
-      void client.removeChannel(channel);
+      safeRemoveSupabaseChannel(activeClient, channel);
     };
   }, [debounceMs]);
 

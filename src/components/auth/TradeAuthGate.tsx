@@ -115,123 +115,147 @@ export const TradeAuthGate: React.FC<TradeAuthGateProps> = ({
     }
 
     let active = true;
-    const client = getSupabaseClient();
+    let authSubscription: { unsubscribe: () => void } | null = null;
 
-    void client.auth.getSession().then(async ({ data }) => {
-      if (!active) return;
-      if (!data.session) {
-        setProfile(null);
-        setChecking(false);
-        return;
-      }
+    try {
+      const client = getSupabaseClient();
 
-      let resolved = await resolveVerifiedProfileWithStaffFallback(data.session);
-      if (!active) return;
-
-      // Si `public.profiles` ya promovió a `super_admin` pero el JWT local conserva claims antiguos,
-      // refrescar la sesión de forma transparente para sincronizar `app_metadata` en el token activo.
-      const jwtAppMeta = (data.session.user.app_metadata ?? {}) as Record<string, unknown>;
-      const jwtMetaRole = String(jwtAppMeta.role ?? jwtAppMeta.app_role ?? '')
-        .trim()
-        .toLowerCase();
-      if (resolved?.iamRole === 'super_admin' && jwtMetaRole !== 'super_admin') {
-        const { data: refreshed } = await client.auth.refreshSession().catch(() => ({
-          data: { session: null },
-        }));
-        if (!active) return;
-        if (refreshed?.session) {
-          client.realtime.setAuth(refreshed.session.access_token);
-          resolved = await resolveVerifiedProfileWithStaffFallback(refreshed.session);
+      void client.auth
+        .getSession()
+        .then(async ({ data }) => {
           if (!active) return;
-        }
-      }
-      if (isClienteProfile(resolved) && !isOnClienteRoute()) {
-        window.location.replace('/cliente');
-        return;
-      }
-      if (isChoferProfile(resolved)) {
-        window.location.replace('/logistica/');
-        return;
-      }
-      if (
-        resolved?.appRole === 'promotora' ||
-        Boolean(resolved?.staffId && !resolved?.canAccessTorreControl)
-      ) {
-        window.location.replace('/portal');
-        return;
-      }
-      setLocalDevActive(false);
-      setProfile(resolved);
-      setChecking(false);
-    });
-
-    let authEventSeq = 0;
-    const { data: sub } = client.auth.onAuthStateChange((event, session) => {
-      if (!active) return;
-      const mySeq = ++authEventSeq;
-      if (event === 'SIGNED_OUT' || !session) {
-        clearMasterDataCaches();
-        clearMasterCatalogCaches();
-        clearBcvRateCache();
-        // Solo purgar tokens de `localStorage` e IndexedDB en cierre explícito (`SIGNED_OUT`):
-        // un `INITIAL_SESSION` vacío en otra pestaña (`/`) jamás debe borrar la sesión activa de `/portal`.
-        if (event === 'SIGNED_OUT') {
-          void purgeAllSessionCaches({
-            reason: 'sign_out',
-            preserveAuthSession: false,
-          });
-          setProfile(null);
-        } else if (event !== 'INITIAL_SESSION') {
-          setProfile(null);
-        } else {
-          setProfile((prev) => prev);
-        }
-        setChecking(false);
-        return;
-      }
-
-      if (event === 'SIGNED_IN') {
-        clearMasterDataCaches();
-        clearMasterCatalogCaches();
-        clearBcvRateCache();
-      }
-
-      // Diferir consultas PostgREST fuera del frame síncrono de onAuthStateChange (evita deadlock iOS WebKit)
-      window.setTimeout(() => {
-        if (!active || mySeq !== authEventSeq) return;
-        void resolveVerifiedProfileWithStaffFallback(session)
-          .then((resolved) => {
-            if (!active || mySeq !== authEventSeq) return;
-            if (isClienteProfile(resolved) && !isOnClienteRoute()) {
-              window.location.replace('/cliente');
-              return;
-            }
-            if (isChoferProfile(resolved)) {
-              window.location.replace('/logistica/');
-              return;
-            }
-            if (
-              resolved?.appRole === 'promotora' ||
-              Boolean(resolved?.staffId && !resolved?.canAccessTorreControl)
-            ) {
-              window.location.replace('/portal');
-              return;
-            }
-            setLocalDevActive(false);
-            setProfile(resolved);
+          if (!data.session) {
+            setProfile(null);
             setChecking(false);
-          })
-          .catch(() => {
-            if (active && mySeq === authEventSeq) {
-              setChecking(false);
+            return;
+          }
+
+          let resolved = await resolveVerifiedProfileWithStaffFallback(data.session);
+          if (!active) return;
+
+          // Si `public.profiles` ya promovió a `super_admin` pero el JWT local conserva claims antiguos,
+          // refrescar la sesión de forma transparente para sincronizar `app_metadata` en el token activo.
+          const jwtAppMeta = (data.session.user.app_metadata ?? {}) as Record<string, unknown>;
+          const jwtMetaRole = String(jwtAppMeta.role ?? jwtAppMeta.app_role ?? '')
+            .trim()
+            .toLowerCase();
+          if (resolved?.iamRole === 'super_admin' && jwtMetaRole !== 'super_admin') {
+            const { data: refreshed } = await client.auth.refreshSession().catch(() => ({
+              data: { session: null },
+            }));
+            if (!active) return;
+            if (refreshed?.session) {
+              try {
+                client.realtime.setAuth(refreshed.session.access_token);
+              } catch {
+                /* ignore */
+              }
+              resolved = await resolveVerifiedProfileWithStaffFallback(refreshed.session);
+              if (!active) return;
             }
-          });
-      }, 0);
-    });
+          }
+          if (isClienteProfile(resolved) && !isOnClienteRoute()) {
+            window.location.replace('/cliente');
+            return;
+          }
+          if (isChoferProfile(resolved)) {
+            window.location.replace('/logistica/');
+            return;
+          }
+          if (
+            resolved?.appRole === 'promotora' ||
+            Boolean(resolved?.staffId && !resolved?.canAccessTorreControl)
+          ) {
+            window.location.replace('/portal');
+            return;
+          }
+          setLocalDevActive(false);
+          setProfile(resolved);
+          setChecking(false);
+        })
+        .catch(() => {
+          if (active) {
+            setChecking(false);
+          }
+        });
+
+      let authEventSeq = 0;
+      const { data: sub } = client.auth.onAuthStateChange((event, session) => {
+        if (!active) return;
+        const mySeq = ++authEventSeq;
+        if (event === 'SIGNED_OUT' || !session) {
+          clearMasterDataCaches();
+          clearMasterCatalogCaches();
+          clearBcvRateCache();
+          // Solo purgar tokens de `localStorage` e IndexedDB en cierre explícito (`SIGNED_OUT`):
+          // un `INITIAL_SESSION` vacío en otra pestaña (`/`) jamás debe borrar la sesión activa de `/portal`.
+          if (event === 'SIGNED_OUT') {
+            void purgeAllSessionCaches({
+              reason: 'sign_out',
+              preserveAuthSession: false,
+            });
+            setProfile(null);
+          } else if (event !== 'INITIAL_SESSION') {
+            setProfile(null);
+          } else {
+            setProfile((prev) => prev);
+          }
+          setChecking(false);
+          return;
+        }
+
+        if (event === 'SIGNED_IN') {
+          clearMasterDataCaches();
+          clearMasterCatalogCaches();
+          clearBcvRateCache();
+        }
+
+        // Diferir consultas PostgREST fuera del frame síncrono de onAuthStateChange (evita deadlock iOS WebKit)
+        window.setTimeout(() => {
+          if (!active || mySeq !== authEventSeq) return;
+          void resolveVerifiedProfileWithStaffFallback(session)
+            .then((resolved) => {
+              if (!active || mySeq !== authEventSeq) return;
+              if (isClienteProfile(resolved) && !isOnClienteRoute()) {
+                window.location.replace('/cliente');
+                return;
+              }
+              if (isChoferProfile(resolved)) {
+                window.location.replace('/logistica/');
+                return;
+              }
+              if (
+                resolved?.appRole === 'promotora' ||
+                Boolean(resolved?.staffId && !resolved?.canAccessTorreControl)
+              ) {
+                window.location.replace('/portal');
+                return;
+              }
+              setLocalDevActive(false);
+              setProfile(resolved);
+              setChecking(false);
+            })
+            .catch(() => {
+              if (active && mySeq === authEventSeq) {
+                setChecking(false);
+              }
+            });
+        }, 0);
+      });
+      authSubscription = sub?.subscription ?? null;
+    } catch {
+      if (active) {
+        setChecking(false);
+      }
+    }
 
     return () => {
       active = false;
-      sub.subscription.unsubscribe();
+      try {
+        authSubscription?.unsubscribe();
+      } catch {
+        /* ignore */
+      }
     };
   }, [canUseLocalWorkstation]);
 
@@ -332,7 +356,10 @@ export const TradeAuthGate: React.FC<TradeAuthGateProps> = ({
     !(isDevRuntime && localDevActive && canUseLocalWorkstation)
   ) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4">
+      <div
+        key="auth-unconfigured"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
+      >
         <div className="max-w-md w-full rounded-2xl bg-zinc-950 border border-red-500/30 p-6 text-center space-y-3">
           <AlertTriangle className="w-10 h-10 text-red-500 mx-auto" />
           <h1 className="text-lg font-extrabold">Configuración de Supabase requerida</h1>
@@ -344,7 +371,10 @@ export const TradeAuthGate: React.FC<TradeAuthGateProps> = ({
 
   if (checking) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4">
+      <div
+        key="auth-checking"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
+      >
         <div className="flex flex-col items-center gap-4 text-center">
           <div className="w-16 h-16 rounded-2xl bg-white p-2 flex items-center justify-center shadow-[0_6px_28px_rgba(220,38,38,0.3)] border border-white/90">
             <img
@@ -379,19 +409,22 @@ export const TradeAuthGate: React.FC<TradeAuthGateProps> = ({
     };
 
     return (
-      <>
+      <React.Fragment key="auth-local-dev">
         {children({
           profile: devProfile,
           isLocalDevWorkstation: true,
           onSignOut: handleSignOut,
         })}
-      </>
+      </React.Fragment>
     );
   }
 
   if (!profile) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4">
+      <div
+        key="auth-login"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
+      >
         <div className="max-w-md w-full rounded-2xl bg-zinc-950 border border-white/10 shadow-2xl p-6 sm:p-8 space-y-5">
           <div className="flex items-center gap-3.5">
             <div className="w-12 h-12 rounded-xl bg-white p-1.5 flex items-center justify-center shrink-0 shadow-md">
@@ -506,7 +539,10 @@ export const TradeAuthGate: React.FC<TradeAuthGateProps> = ({
 
   if (!profile.canAccessTorreControl && !(isClienteProfile(profile) && isOnClienteRoute())) {
     return (
-      <div className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4">
+      <div
+        key="auth-forbidden"
+        className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
+      >
         <div className="max-w-md w-full rounded-2xl bg-zinc-950 border border-red-500/30 p-6 space-y-4 text-center">
           <ShieldAlert className="w-11 h-11 text-red-500 mx-auto" />
           <h2 className="text-lg font-extrabold">Acceso Restringido (403)</h2>
@@ -531,6 +567,7 @@ export const TradeAuthGate: React.FC<TradeAuthGateProps> = ({
   if (profile.mustChangePassword) {
     return (
       <div
+        key="auth-password-change"
         className="min-h-screen bg-[#09090b] text-white flex items-center justify-center p-4"
         data-testid="mandatory-password-change-gate"
       >
@@ -647,16 +684,22 @@ export const TradeAuthGate: React.FC<TradeAuthGateProps> = ({
   }
 
   if (!hasAssignedRegionalScope(profile)) {
-    return <UnassignedRegionGate profile={profile} onSignOut={handleSignOut} />;
+    return (
+      <UnassignedRegionGate
+        key="auth-unassigned-region"
+        profile={profile}
+        onSignOut={handleSignOut}
+      />
+    );
   }
 
   return (
-    <>
+    <React.Fragment key="auth-authenticated">
       {children({
         profile,
         isLocalDevWorkstation: false,
         onSignOut: handleSignOut,
       })}
-    </>
+    </React.Fragment>
   );
 };

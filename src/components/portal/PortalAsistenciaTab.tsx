@@ -357,12 +357,25 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
         authUserId: context.authUserId,
         fechaJornada: todayYmd,
       });
-      setTodayState(data);
+      if (!data) return;
+      const safeEvidencias = Array.isArray(data.evidencias) ? data.evidencias : [];
+      setTodayState({
+        jornada: data.jornada ?? null,
+        evidencias: safeEvidencias,
+        signedUrlsByEvidenceId:
+          data.signedUrlsByEvidenceId && typeof data.signedUrlsByEvidenceId === 'object'
+            ? data.signedUrlsByEvidenceId
+            : {},
+      });
 
       // Si la promotora ya abrió jornada hoy (p. ej. registró Ingreso y vuelve para cargar Salida),
       // heredar automáticamente el PDV de su propia jornada abierta cuando el selector esté vacío.
       const todayShiftPdv = String(data.jornada?.pdv_nombre || '').trim();
-      if (todayShiftPdv && !activeStoreRef.current.trim() && !userClearedStoreRef.current) {
+      if (
+        todayShiftPdv &&
+        !String(activeStoreRef.current ?? '').trim() &&
+        !userClearedStoreRef.current
+      ) {
         activeStoreRef.current = todayShiftPdv;
         savePortalActiveStore(todayShiftPdv);
         onActiveStoreChange(todayShiftPdv);
@@ -374,12 +387,14 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
 
       const profileNow = data.jornada?.perfil_aplicado || context.perfilAsistencia;
       const slotsNow: readonly SlotFotoAsistencia[] =
-        profileNow === 'EVENTUAL' ? SLOTS_FOTO_EVENTUAL : SLOTS_FOTO_FIJA;
+        String(profileNow ?? '').trim().toUpperCase() === 'EVENTUAL'
+          ? SLOTS_FOTO_EVENTUAL
+          : SLOTS_FOTO_FIJA;
       if (hasPreservedDraftSlotRef.current) {
         hasPreservedDraftSlotRef.current = false;
         setSelectedSlot((curr) => (slotsNow.includes(curr) ? curr : slotsNow[0]));
       } else {
-        const uploadedSet = new Set(data.evidencias.map((e) => e.slot_foto));
+        const uploadedSet = new Set(safeEvidencias.map((e) => e.slot_foto));
         const nextMissing =
           slotsNow.find((s) => !uploadedSet.has(s)) || slotsNow[slotsNow.length - 1];
         setSelectedSlot(nextMissing);

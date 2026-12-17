@@ -72,6 +72,10 @@ export function formatCaracasTime12hFromUtcMs(
   return `${pad2(h12)}:${min} ${ampm}`;
 }
 
+function isValidCaracasEpochMs(ms: number): boolean {
+  return Number.isFinite(ms) && ms >= MIN_VALID_EPOCH_MS && ms <= MAX_VALID_EPOCH_MS;
+}
+
 function hydrateCachedOffset(): void {
   if (typeof window === 'undefined') return;
   try {
@@ -79,11 +83,14 @@ function hydrateCachedOffset(): void {
     if (!raw) return;
     const parsed = JSON.parse(raw) as { offsetMs?: unknown; syncedAtMs?: unknown };
     if (
+      parsed &&
+      typeof parsed === 'object' &&
       typeof parsed.offsetMs === 'number' &&
       Number.isFinite(parsed.offsetMs) &&
       typeof parsed.syncedAtMs === 'number' &&
       Number.isFinite(parsed.syncedAtMs) &&
-      Math.abs(Date.now() - parsed.syncedAtMs) <= CLOCK_CACHE_TTL_MS
+      Math.abs(Date.now() - parsed.syncedAtMs) <= CLOCK_CACHE_TTL_MS &&
+      isValidCaracasEpochMs(Date.now() + parsed.offsetMs)
     ) {
       serverClockOffsetMs = parsed.offsetMs;
       serverClockSynced = true;
@@ -131,11 +138,17 @@ export function getOfficialNowDate(override?: Date): Date {
   if (override instanceof Date && !Number.isNaN(override.getTime())) {
     return override;
   }
-  return new Date(Date.now() + serverClockOffsetMs);
+  const candidateMs = Date.now() + serverClockOffsetMs;
+  if (isValidCaracasEpochMs(candidateMs)) {
+    const dt = new Date(candidateMs);
+    if (!Number.isNaN(dt.getTime())) return dt;
+  }
+  return new Date();
 }
 
 export function getOfficialNowMs(): number {
-  return Date.now() + serverClockOffsetMs;
+  const candidateMs = Date.now() + serverClockOffsetMs;
+  return isValidCaracasEpochMs(candidateMs) ? candidateMs : Date.now();
 }
 
 export function getOfficialCaracasTodayYmd(override?: Date): string {

@@ -474,15 +474,39 @@ export async function queryServerPaginatedHistorialSurveys(
       const rows =
         targetBranch === 'CENTRO' || targetBranch === 'OCCIDENTE'
           ? rawFetchedRows.filter((r) => {
+              let parsedSucursal = '';
+              let parsedRegion = '';
+              try {
+                if (typeof r.comments === 'string' && r.comments.trim().startsWith('{')) {
+                  const obj = JSON.parse(r.comments) as Record<string, unknown>;
+                  parsedSucursal = String(obj.sucursal ?? '').trim().toUpperCase();
+                  parsedRegion = String(obj.region ?? '').trim().toUpperCase();
+                }
+              } catch {
+                // ignore malformed comments json
+              }
               const hay = `${r.store ?? ''} ${r.comments ?? ''}`
                 .normalize('NFD')
                 .replace(/[\u0300-\u036f]/g, '')
                 .toLowerCase();
+              const isExplicitCentro =
+                parsedSucursal === 'CENTRO' ||
+                parsedSucursal === 'VALENCIA' ||
+                parsedSucursal === 'CAPITAL' ||
+                parsedRegion === 'CENTRO' ||
+                parsedRegion === 'VALENCIA';
+              const isExplicitOccidente =
+                parsedSucursal === 'OCCIDENTE' ||
+                parsedSucursal === 'ZULIA' ||
+                parsedRegion === 'OCCIDENTE' ||
+                parsedRegion === 'ZULIA';
               const isCentroRow =
-                /\b(san diego|naguanagua|el saman|saman|turmero|maracay|aragua|carabobo|valencia|guacara|tocuyito|los guayos|cagua|la victoria|puerto cabello|mariara|cojedes|caracas|miranda|andes|merida|tachira)\b/.test(
+                isExplicitCentro ||
+                /\b(centro|san diego|naguanagua|el saman|saman|turmero|maracay|aragua|carabobo|valencia|guacara|tocuyito|los guayos|cagua|la victoria|puerto cabello|mariara|cojedes|caracas|miranda|andes|merida|tachira)\b/.test(
                   hay
                 );
               const isOccidenteRow =
+                isExplicitOccidente ||
                 /\b(occidente|zulia|maracaibo|san francisco|cabimas|ciudad ojeda|lagunillas|machiques|la villa|mara|falcon|coro|punto fijo|trujillo|valera|lara|barquisimeto)\b/.test(
                   hay
                 );

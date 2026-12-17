@@ -3,6 +3,11 @@ import type { DegustacionResultadoReport, ShiftType } from '../types';
 import { normalizeExcelDate } from '../utils/excelDateNormalizer';
 import { isDangerousObjectKey } from '../utils/excelDateParser';
 import {
+  inferCanonicalSucursalFromText,
+  normalizeCanonicalSucursal,
+  type CanonicalSucursal,
+} from '../utils/regionalSyncClassifier';
+import {
   assertSupabaseConfigured,
   getActiveClientSucursalHeader,
   getAuthenticatedSessionToken,
@@ -41,6 +46,12 @@ const MAX_JSON_CLONE_DEPTH = 12;
 
 export interface RawFdvRenderDegustacion {
   id: string;
+  sucursal?: string | null;
+  region?: string | null;
+  sede?: string | null;
+  estadoGeo?: string | null;
+  ciudad?: string | null;
+  zona?: string | null;
   clienteCodigo?: string | null;
   clienteNombre?: string | null;
   cliente?: string | null;
@@ -48,6 +59,7 @@ export interface RawFdvRenderDegustacion {
   vendedorNombre?: string | null;
   vendedor?: string | null;
   vendedorId?: string | null;
+  vendedorEmail?: string | null;
   ruta?: string | null;
   fecha?: string | null;
   date?: string | null;
@@ -69,6 +81,8 @@ export interface RawFdvRenderDegustacion {
   resultado?: DegustacionResultadoReport | Record<string, unknown> | null;
   createdAt?: string | null;
   created_at?: string | null;
+  updatedAt?: string | null;
+  updated_at?: string | null;
 }
 
 export interface FdvLifecycleInput {
@@ -522,7 +536,37 @@ export function adaptRenderDegustacionToSurveyRow(rawItem: unknown): RawSupabase
   const clienteCodigo = sanitizeFdvText(item.clienteCodigo, 60);
   const sellerName = sanitizeFdvText(item.vendedorNombre ?? item.vendedor, 140) || 'Fuerza de Ventas';
   const vendedorId = sanitizeFdvText(item.vendedorId, 80);
-  const ruta = sanitizeFdvText(item.ruta, 180) || 'Maracaibo / Zulia';
+  const vendedorEmail = sanitizeFdvText(item.vendedorEmail, 160).toLowerCase();
+  const explicitRuta = sanitizeFdvText(item.ruta ?? item.zona ?? item.ciudad, 180);
+  const estadoGeo = sanitizeFdvText(item.estadoGeo, 80);
+
+  // Resolver sucursal canónica (`OCCIDENTE` | `CENTRO`) preservando explícitamente la sede de FDV Planificador
+  // sin contaminar jamás solicitudes de CENTRO con el fallback heredado de Zulia.
+  const explicitBranch: CanonicalSucursal | null = normalizeCanonicalSucursal(
+    item.sucursal ?? item.region ?? item.sede
+  );
+  const inferredGeoBranch: CanonicalSucursal | null = inferCanonicalSucursalFromText(
+    [storeName, explicitRuta, estadoGeo, item.ciudad, item.zona].filter(Boolean).join(' ')
+  );
+  const canonicalSucursal: CanonicalSucursal | null =
+    inferredGeoBranch === 'CENTRO'
+      ? 'CENTRO'
+      : explicitBranch ?? inferredGeoBranch;
+  const regionLabel: 'Centro' | 'Occidente' | undefined =
+    canonicalSucursal === 'CENTRO'
+      ? 'Centro'
+      : canonicalSucursal === 'OCCIDENTE'
+        ? 'Occidente'
+        : undefined;
+
+  const ruta =
+    explicitRuta ||
+    estadoGeo ||
+    (canonicalSucursal === 'CENTRO'
+      ? 'Centro / Valencia'
+      : canonicalSucursal === 'OCCIDENTE'
+        ? 'Maracaibo / Zulia'
+        : '');
   const rawTurnoUpper = sanitizeFdvText(item.turno, 30).toUpperCase();
   const turnoNormalized =
     rawTurnoUpper === 'MANANA'
@@ -585,15 +629,25 @@ export function adaptRenderDegustacionToSurveyRow(rawItem: unknown): RawSupabase
     createdAtIso = `${ymd}T12:00:00.000Z`;
   }
 
-  const address = `Ruta: ${ruta}${
-    contactoPunto ? ` | Contacto: ${contactoPunto}${telefonoContacto ? ` (${telefonoContacto})` : ''}` : ''
-  }`;
+  const updatedAtIso = sanitizeFdvText(item.updatedAt ?? item.updated_at, 60) || undefined;
+
+  const addressParts: string[] = [];
+  if (ruta) addressParts.push(`Ruta: ${ruta}`);
+  if (contactoPunto) {
+    addressParts.push(
+      `Contacto: ${contactoPunto}${telefonoContacto ? ` (${telefonoContacto})` : ''}`
+    );
+  }
+  const address = addressParts.join(' | ');
 
   const commentsPayload = {
     isTasting: true,
     source: 'vendedor_app',
     degustacionId: canonicalDegId,
     id: canonicalDegId,
+    ...(canonicalSucursal ? { sucursal: canonicalSucursal } : {}),
+    ...(regionLabel ? { region: regionLabel } : {}),
+    ...(estadoGeo ? { estadoGeo } : {}),
     client: storeName,
     cliente: storeName,
     clienteCodigo,
@@ -601,6 +655,7 @@ export function adaptRenderDegustacionToSurveyRow(rawItem: unknown): RawSupabase
     vendedor: sellerName,
     salesRep: sellerName,
     vendedorId: vendedorId || undefined,
+    ...(vendedorEmail ? { vendedorEmail } : {}),
     promoter: promotoraAsignada || 'POR ASIGNAR (Trade Marketing)',
     promotoraAsignada,
     ruta,
@@ -628,6 +683,7 @@ export function adaptRenderDegustacionToSurveyRow(rawItem: unknown): RawSupabase
     notasTradeMarketing,
     resultado,
     created_at: createdAtIso,
+    ...(updatedAtIso ? { updated_at: updatedAtIso } : {}),
   };
 
   return {
@@ -640,6 +696,8 @@ export function adaptRenderDegustacionToSurveyRow(rawItem: unknown): RawSupabase
     comments: JSON.stringify(commentsPayload),
     creatorId: vendedorId || sellerName,
     created_at: createdAtIso,
+    ...(canonicalSucursal ? { sucursal: canonicalSucursal } : {}),
+    ...(regionLabel ? { region: regionLabel } : {}),
   };
 }
 
@@ -656,8 +714,10 @@ function scoreDegustacionSurveyRow(row: RawSupabaseSurvey, comments: Record<stri
     estadoUpper === 'RECHAZADA' ||
     estadoUpper === 'CANCELADA';
   const isArchivedInDb = row.en_historial === true || comments.en_historial === true;
+  const isPersistedDbRow =
+    !isVirtualFdvRenderSurveyId(row.id) && !isVirtualImpulsoSurveyId(row.id);
   return (
-    (!isVirtualFdvRenderSurveyId(row.id) ? 8 : 0) +
+    (isPersistedDbRow ? 8 : 0) +
     (isArchivedInDb ? 6 : 0) +
     (row.leido_trade === true || comments.leido_trade === true ? 4 : 0) +
     (hasDecision ? 4 : 0) +
@@ -725,11 +785,31 @@ export function mergeSupabaseAndRenderDegustacionRows(
             ? ec.en_historial
             : undefined;
 
+    const resolvedSucursal =
+      normalizeCanonicalSucursal(
+        ec.sucursal ?? existing.row.sucursal ?? rc.sucursal ?? renderRow.sucursal
+      ) ?? undefined;
+    const resolvedRegion =
+      ec.region ||
+      existing.row.region ||
+      rc.region ||
+      renderRow.region ||
+      (resolvedSucursal === 'CENTRO'
+        ? 'Centro'
+        : resolvedSucursal === 'OCCIDENTE'
+          ? 'Occidente'
+          : undefined);
+
     const enrichedComments: Record<string, any> = {
       ...rc,
       ...ec,
+      ...(resolvedSucursal ? { sucursal: resolvedSucursal } : {}),
+      ...(resolvedRegion ? { region: resolvedRegion } : {}),
       clienteCodigo: ec.clienteCodigo || rc.clienteCodigo || '',
       vendedorId: ec.vendedorId || rc.vendedorId || undefined,
+      vendedorEmail: ec.vendedorEmail || rc.vendedorEmail || undefined,
+      idEnvio: ec.idEnvio || rc.idEnvio || undefined,
+      impulsoId: ec.impulsoId || rc.impulsoId || undefined,
       ruta: ec.ruta || rc.ruta || '',
       contactoPunto: ec.contactoPunto || rc.contactoPunto || '',
       telefonoContacto: ec.telefonoContacto || rc.telefonoContacto || '',
@@ -745,6 +825,8 @@ export function mergeSupabaseAndRenderDegustacionRows(
     byCanonicalKey.set(key, {
       row: {
         ...existing.row,
+        ...(resolvedSucursal ? { sucursal: resolvedSucursal } : {}),
+        ...(resolvedRegion ? { region: String(resolvedRegion) } : {}),
         comments: JSON.stringify(enrichedComments),
       },
       comments: enrichedComments,
@@ -924,6 +1006,7 @@ export async function fetchNonDegustacionSurveysViaSdk(
 
 let inFlightRenderGetPromise: Promise<RawSupabaseSurvey[]> | null = null;
 let lastRenderCacheAt = 0;
+let lastRenderCacheScope = '';
 let lastRenderCachedRows: RawSupabaseSurvey[] = [];
 let renderAuthRejectedUntilMs = 0;
 const RENDER_CACHE_TTL_MS = 12_000;
@@ -938,6 +1021,7 @@ const IMPULSOS_CACHE_TTL_MS = 15_000;
 export function clearFdvRenderAdapterCache(): void {
   inFlightRenderGetPromise = null;
   lastRenderCacheAt = 0;
+  lastRenderCacheScope = '';
   lastRenderCachedRows = [];
   renderAuthRejectedUntilMs = 0;
   inFlightImpulsosGetPromise = null;
@@ -1080,6 +1164,26 @@ export async function syncDecisionToImpulsosVendedores(
   }
 }
 
+function extractRawItemsFromEnvelopeText(rawText: string): unknown[] {
+  if (!rawText || rawText.length > 5 * 1024 * 1024) return [];
+  try {
+    const parsed: unknown = JSON.parse(rawText, (key, val) => {
+      if (isDangerousObjectKey(key)) return undefined;
+      return val;
+    });
+    if (Array.isArray(parsed)) return parsed;
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      if (Array.isArray(obj.data)) return obj.data;
+      if (Array.isArray(obj.degustaciones)) return obj.degustaciones;
+      if (Array.isArray(obj.items)) return obj.items;
+    }
+  } catch {
+    return [];
+  }
+  return [];
+}
+
 export async function fetchFdvPlanificadorRenderDegustaciones(options?: {
   endpointUrl?: string;
   timeoutMs?: number;
@@ -1094,20 +1198,28 @@ export async function fetchFdvPlanificadorRenderDegustaciones(options?: {
   const safeEndpoint = validateFdvRenderEndpoint(options?.endpointUrl ?? DEFAULT_FDV_RENDER_API_URL);
   if (!safeEndpoint) return [];
 
+  const activeSucursal = getActiveClientSucursalHeader();
+  const scopeKey = activeSucursal ?? 'GLOBAL';
   const now = Date.now();
-  if (!options?.fetchImpl && now < renderAuthRejectedUntilMs) {
+  if (!options?.fetchImpl && now < renderAuthRejectedUntilMs && lastRenderCacheScope === scopeKey) {
     return lastRenderCachedRows;
   }
   if (
     !options?.forceRefresh &&
     !options?.fetchImpl &&
-    lastRenderCachedRows.length > 0 &&
+    lastRenderCacheScope === scopeKey &&
     now - lastRenderCacheAt < RENDER_CACHE_TTL_MS
   ) {
     return lastRenderCachedRows;
   }
 
-  if (!options?.forceRefresh && !options?.fetchImpl && !externalSignal && inFlightRenderGetPromise) {
+  if (
+    !options?.forceRefresh &&
+    !options?.fetchImpl &&
+    !externalSignal &&
+    inFlightRenderGetPromise &&
+    lastRenderCacheScope === scopeKey
+  ) {
     return inFlightRenderGetPromise;
   }
 
@@ -1115,6 +1227,72 @@ export async function fetchFdvPlanificadorRenderDegustaciones(options?: {
   const fetcher = options?.fetchImpl ?? fetch;
 
   const runner = (async (): Promise<RawSupabaseSurvey[]> => {
+    // En navegador (sin `fetchImpl` inyectado de prueba), usar nuestro proxy BFF autenticado
+    // `/api/fdv/planificador-degustaciones` para evitar 401/CORS cross-origin contra Render FDV
+    // y reutilizar el token de servicio configurado solo en servidor (`FDV_PLANIFICADOR_API_TOKEN`).
+    if (!options?.fetchImpl && typeof window !== 'undefined' && typeof fetch === 'function') {
+      const token = await getAuthenticatedSessionToken();
+      if (!token) return [];
+
+      const bffController = new AbortController();
+      const bffTimer = setTimeout(() => bffController.abort(), timeoutMs);
+      const onBffAbort = () => bffController.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          clearTimeout(bffTimer);
+          throw createAbortError();
+        }
+        externalSignal.addEventListener('abort', onBffAbort, { once: true });
+      }
+
+      try {
+        const bffRes = await fetch('/api/fdv/planificador-degustaciones', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`,
+            ...(activeSucursal ? { 'x-sucursal-activa': activeSucursal } : {}),
+          },
+          signal: bffController.signal,
+        });
+        if (externalSignal?.aborted) {
+          throw createAbortError();
+        }
+        if (bffRes.ok) {
+          const payload = (await bffRes.json()) as {
+            ok?: boolean;
+            configured?: boolean;
+            data?: unknown[];
+          };
+          const rows = Array.isArray(payload?.data)
+            ? (payload.data as RawSupabaseSurvey[])
+            : [];
+          lastRenderCacheScope = scopeKey;
+          lastRenderCachedRows = rows;
+          lastRenderCacheAt = Date.now();
+          if (payload?.configured === false) {
+            renderAuthRejectedUntilMs = Date.now() + RENDER_AUTH_REJECT_BACKOFF_MS;
+          }
+          return rows;
+        }
+        if (bffRes.status === 401 || bffRes.status === 403) {
+          renderAuthRejectedUntilMs = Date.now() + RENDER_AUTH_REJECT_BACKOFF_MS;
+          return [];
+        }
+        return lastRenderCacheScope === scopeKey ? lastRenderCachedRows : [];
+      } catch (err) {
+        if (externalSignal?.aborted) {
+          throw createAbortError();
+        }
+        void err;
+        return lastRenderCacheScope === scopeKey ? lastRenderCachedRows : [];
+      } finally {
+        clearTimeout(bffTimer);
+        externalSignal?.removeEventListener('abort', onBffAbort);
+      }
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const onExternalAbort = () => controller.abort();
@@ -1147,12 +1325,7 @@ export async function fetchFdvPlanificadorRenderDegustaciones(options?: {
       }
       if (!rawText || rawText.length > 5 * 1024 * 1024) return lastRenderCachedRows;
 
-      const parsedEnvelope = safeJsonParseObject<{
-        success?: boolean;
-        data?: unknown[];
-      }>(rawText);
-
-      const rawItems = Array.isArray(parsedEnvelope.data) ? parsedEnvelope.data : [];
+      const rawItems = extractRawItemsFromEnvelopeText(rawText);
       const adapted: RawSupabaseSurvey[] = [];
       for (const item of rawItems) {
         const surveyRow = adaptRenderDegustacionToSurveyRow(item);
@@ -1160,6 +1333,7 @@ export async function fetchFdvPlanificadorRenderDegustaciones(options?: {
       }
 
       if (!options?.fetchImpl) {
+        lastRenderCacheScope = scopeKey;
         lastRenderCachedRows = adapted;
         lastRenderCacheAt = Date.now();
       }
@@ -1177,6 +1351,7 @@ export async function fetchFdvPlanificadorRenderDegustaciones(options?: {
   })();
 
   if (!options?.fetchImpl && !externalSignal) {
+    lastRenderCacheScope = scopeKey;
     inFlightRenderGetPromise = runner.finally(() => {
       inFlightRenderGetPromise = null;
     });
@@ -1192,6 +1367,7 @@ export async function syncDecisionToFdvPlanificadorRender(
     estado: 'APROBADA' | 'RECHAZADA' | 'REALIZADA' | 'SOLICITADA';
     promotoraAsignada?: string;
     notasTradeMarketing?: string;
+    sucursal?: string;
   },
   options?: {
     endpointUrl?: string;
@@ -1207,6 +1383,56 @@ export async function syncDecisionToFdvPlanificadorRender(
   if (!safeEndpoint) return false;
 
   const timeoutMs = Math.max(1000, Math.min(15_000, options?.timeoutMs ?? 8_000));
+  const normalizedBranch = normalizeCanonicalSucursal(payload.sucursal);
+
+  // En navegador, sincronizar a través del proxy BFF autenticado (evita 401/CORS y protege el token FDV)
+  if (!options?.fetchImpl && typeof window !== 'undefined' && typeof fetch === 'function') {
+    try {
+      const token = await getAuthenticatedSessionToken();
+      if (!token) return false;
+      const activeSucursal = getActiveClientSucursalHeader();
+      const bffController = new AbortController();
+      const bffTimer = setTimeout(() => bffController.abort(), timeoutMs);
+      try {
+        const res = await fetch(
+          `/api/fdv/planificador-degustaciones/${encodeURIComponent(cleanDegId)}`,
+          {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+              Authorization: `Bearer ${token}`,
+              ...(activeSucursal ? { 'x-sucursal-activa': activeSucursal } : {}),
+            },
+            body: JSON.stringify({
+              estado: payload.estado,
+              ...(normalizedBranch ? { sucursal: normalizedBranch } : {}),
+              ...(payload.promotoraAsignada !== undefined
+                ? { promotoraAsignada: sanitizeFdvText(payload.promotoraAsignada, 140) }
+                : {}),
+              ...(payload.notasTradeMarketing !== undefined
+                ? { notasTradeMarketing: sanitizeFdvText(payload.notasTradeMarketing, 500) }
+                : {}),
+            }),
+            signal: bffController.signal,
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+          if (data?.ok) {
+            lastRenderCacheAt = 0;
+            return true;
+          }
+        }
+        return false;
+      } finally {
+        clearTimeout(bffTimer);
+      }
+    } catch {
+      return false;
+    }
+  }
+
   const fetcher = options?.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1214,9 +1440,14 @@ export async function syncDecisionToFdvPlanificadorRender(
   try {
     const res = await fetcher(`${safeEndpoint}/${encodeURIComponent(cleanDegId)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(normalizedBranch ? { 'X-Active-Sucursal': normalizedBranch } : {}),
+      },
       body: JSON.stringify({
         estado: payload.estado,
+        ...(normalizedBranch ? { sucursal: normalizedBranch } : {}),
         ...(payload.promotoraAsignada !== undefined
           ? { promotoraAsignada: sanitizeFdvText(payload.promotoraAsignada, 140) }
           : {}),

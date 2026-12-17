@@ -156,8 +156,8 @@ export const PortalStoreSelector: React.FC<PortalStoreSelectorProps> = ({
                 setIsDropdownOpen(true);
               }}
               placeholder={
-                clients.length > 0
-                  ? `Selecciona tu PDV entre ${clients.length.toLocaleString('es-VE')} clientes (ej. Makro)...`
+                safeClients.length > 0
+                  ? `Selecciona tu PDV entre ${safeClients.length.toLocaleString('es-VE')} clientes (ej. Makro)...`
                   : 'Buscar o escribir Punto de Venta...'
               }
               className="w-full bg-[#171717] border border-neutral-800 focus:border-red-500 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-neutral-500 focus:outline-none font-medium"
@@ -337,7 +337,10 @@ export const PortalProductSelector: React.FC<PortalProductSelectorProps> = ({
   const [highlightedIdx, setHighlightedIdx] = useState(0);
 
   const effectiveProducts = useMemo<PortalProductOption[]>(() => {
-    if (products.length > 0) return products;
+    const safeProducts = Array.isArray(products)
+      ? products.filter((p): p is PortalProductOption => Boolean(p && typeof p === 'object'))
+      : [];
+    if (safeProducts.length > 0) return safeProducts;
     return OFFICIAL_PORTAL_PRODUCT_OPTIONS.map((p) => ({
       id: p.id,
       codigo: p.codigo,

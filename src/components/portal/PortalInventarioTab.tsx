@@ -127,7 +127,7 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
     if (isSubmitting || isSubmittingRef.current) return;
     setSubmitError(null);
 
-    if (!activeStore.trim()) {
+    if (!safeActiveStore.trim()) {
       setSubmitError('Selecciona el Punto de Venta (PDV).');
       return;
     }
@@ -157,7 +157,7 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
     try {
       const created = await createPortalInventoryLog({
         context,
-        store: activeStore.trim(),
+        store: safeActiveStore.trim(),
         zona: selectedZona,
         product: productName.trim(),
         initialQuantity: initialStock,
@@ -177,7 +177,7 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
         try {
           const queued = await enqueuePortalInventoryAction({
             id: clientSubmissionIdRef.current,
-            store: activeStore.trim(),
+            store: safeActiveStore.trim(),
             zona: selectedZona,
             product: productName.trim(),
             initialQuantity: initialStock,
@@ -248,19 +248,19 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
             </div>
           </div>
           <span className="px-2 py-0.5 rounded-full bg-red-950/60 border border-red-500/30 text-red-300 text-[9px] font-bold font-mono">
-            {products.length} SKUs
+            {safeProducts.length} SKUs
           </span>
         </div>
 
         <div className="pt-2 border-t border-neutral-800/80 space-y-2">
           <PortalStoreSelector
-            value={activeStore}
+            value={safeActiveStore}
             onChange={(storeName, client) => {
               savePortalActiveStore(storeName);
               onActiveStoreChange(storeName);
               if (client?.zona) setSelectedZona(client.zona);
             }}
-            clients={clients}
+            clients={safeClients}
             label="Punto de Venta / Comercio (PDV):"
             testIdPrefix="inventario-store"
           />
@@ -495,9 +495,9 @@ export const PortalInventarioTab: React.FC<PortalInventarioTabProps> = ({
           <button
             type="submit"
             data-testid="portal-inv-submit"
-            disabled={isSubmitting || isOverflow || initialStock <= 0 || !activeStore.trim() || !productName.trim()}
+            disabled={isSubmitting || isOverflow || initialStock <= 0 || !safeActiveStore.trim() || !productName.trim()}
             className={`w-full py-4 rounded-xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all ${
-              isSubmitting || isOverflow || initialStock <= 0 || !activeStore.trim() || !productName.trim()
+              isSubmitting || isOverflow || initialStock <= 0 || !safeActiveStore.trim() || !productName.trim()
                 ? 'bg-neutral-800 text-neutral-500 cursor-not-allowed'
                 : 'bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white shadow-red-600/30 cursor-pointer'
             }`}

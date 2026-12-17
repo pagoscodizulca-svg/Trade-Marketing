@@ -1343,6 +1343,7 @@ export const AppProvider: React.FC<{
         }
         return merged;
       });
+    } catch {
       if (seq !== refreshSupabaseSeqRef.current) {
         return;
       }
@@ -1380,11 +1381,6 @@ export const AppProvider: React.FC<{
     let rolloverTimerId: number | undefined;
     let lastCaracasDayYmd = getCaracasTodayYmd();
 
-    void syncOfficialServerClock();
-    const unsubClock = subscribeServerClock(() => {
-      triggerActiveSessionRolloverSync(false);
-    });
-
     const triggerActiveSessionRolloverSync = (forceRefresh: boolean) => {
       const bounds = getCaracasWeekCycleBounds();
       const currentDayYmd = bounds.todayCaracasYmd;
@@ -1411,6 +1407,11 @@ export const AppProvider: React.FC<{
         void degustacionNotifications.reloadNotifications();
       }
     };
+
+    void syncOfficialServerClock();
+    const unsubClock = subscribeServerClock(() => {
+      triggerActiveSessionRolloverSync(false);
+    });
 
     const scheduleNextCaracasRollover = () => {
       if (rolloverTimerId !== undefined) {

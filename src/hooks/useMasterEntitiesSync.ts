@@ -29,6 +29,11 @@ import {
 } from '../services/masterCatalogSyncService';
 import { invalidarCacheMaestros } from '../services/masterDataSyncService';
 import { getSupabaseClient, isSupabaseConfigured } from '../services/supabaseClient';
+import {
+  createUniqueRealtimeTopic,
+  runRealtimeSubscriptionSafely,
+  safeRemoveSupabaseChannel,
+} from '../utils/supabaseRealtimeSafe';
 
 export interface QuarantinedMasterCounts {
   clientes: number;
@@ -232,7 +237,7 @@ export function useMasterEntitiesSync(
       return;
     }
 
-    const client = getSupabaseClient();
+    let activeClient: ReturnType<typeof getSupabaseClient> | null = null;
     const scheduleSync = () => {
       if (debounceRef.current) {
         clearTimeout(debounceRef.current);
@@ -243,21 +248,30 @@ export function useMasterEntitiesSync(
       }, REALTIME_DEBOUNCE_MS);
     };
 
-    const channelName = `master-entities-5-sync-${scopeKey}`;
-    const channel = client
-      .channel(channelName)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'Regiones' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'Productos' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'Supervisores' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'Clientes' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'promotoras' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'regiones' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'supervisores' }, scheduleSync)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, scheduleSync)
-      .subscribe((status) => {
-        setIsRealtimeConnected(status === 'SUBSCRIBED');
-      });
+    const channelName = createUniqueRealtimeTopic(`master-entities-5-sync-${scopeKey}`);
+    const channel = runRealtimeSubscriptionSafely(
+      () => {
+        const client = getSupabaseClient();
+        activeClient = client;
+        return client
+          .channel(channelName)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'Regiones' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'Productos' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'Supervisores' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'Clientes' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'promotoras' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'regiones' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'supervisores' }, scheduleSync)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, scheduleSync)
+          .subscribe((status) => {
+            setIsRealtimeConnected(status === 'SUBSCRIBED');
+          });
+      },
+      () => {
+        setIsRealtimeConnected(false);
+      }
+    );
 
     return () => {
       setIsRealtimeConnected(false);
@@ -265,7 +279,7 @@ export function useMasterEntitiesSync(
         clearTimeout(debounceRef.current);
         debounceRef.current = null;
       }
-      void client.removeChannel(channel);
+      safeRemoveSupabaseChannel(activeClient, channel);
     };
   }, [disabled, enableRealtime, scopeKey]);
 

@@ -33,6 +33,7 @@ import {
 } from './masterCatalogSyncService';
 import { obtenerClientesMaestros } from './masterDataSyncService';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
+import { inferCanonicalSucursalFromText } from '../utils/regionalSyncClassifier';
 import {
   normalizePriceSurveyBimonetary,
   type PriceCurrency,
@@ -495,7 +496,11 @@ function normalizeCategoria(raw?: string | null): 'Fijas' | 'Eventuales' | 'Merc
 }
 
 export function buildFallbackPromotoraContext(profile: VerifiedAuthProfile): PortalPromotoraContext {
-  const region = inferRegionFromText(null, profile.sucursal, null);
+  const region = inferRegionFromText(
+    profile.canonicalSucursal || profile.regionLabel || profile.assignedRegions?.[0] || null,
+    profile.sucursal,
+    null
+  );
   const isManagerOrAdmin = Boolean(profile.isCoordinatorOrAdmin);
   return {
     promotoraId: String(profile.staffId || profile.userId),
@@ -541,9 +546,14 @@ export async function resolvePortalPromotoraContext(
     const numericId = Number(matched.id);
     const categoria = normalizeCategoria(matched.categoria);
     const region = inferRegionFromText(
-      matched.region || String(matched.metadata?.region_perfil || ''),
+      matched.region ||
+        String(matched.metadata?.region_codigo || matched.metadata?.region_perfil || '') ||
+        profile.canonicalSucursal ||
+        profile.regionLabel ||
+        profile.assignedRegions?.[0] ||
+        '',
       matched.sucursal || profile.sucursal,
-      matched.direccion
+      `${matched.ciudad || ''} ${matched.estado || ''} ${matched.direccion || ''}`.trim()
     );
 
     return {
@@ -553,7 +563,7 @@ export async function resolvePortalPromotoraContext(
       nombre: matched.nombre_completo || fallback.nombre,
       correo: matched.email || profile.email,
       telefono: matched.telefono || '',
-      direccion: matched.direccion || region,
+      direccion: matched.direccion || matched.ciudad || region,
       categoria,
       perfilAsistencia: categoria === 'Eventuales' ? 'EVENTUAL' : 'FIJA',
       region,
@@ -570,29 +580,52 @@ export async function fetchPortalClientsCatalog(
   regionFilter?: 'Occidente' | 'Valencia' | 'TODAS'
 ): Promise<PortalClientOption[]> {
   try {
-    const raw: ClienteConVendedor[] = await obtenerClientesMaestros({ soloActivos: true });
-    const mapped: PortalClientOption[] = raw
-      .filter((c) => Boolean(c.nombre_comercial || c.razon_social))
-      .map((c) => {
-        const meta = c.metadata as Record<string, unknown> | undefined;
-        const reg = inferRegionFromText(
-          String(meta?.region_codigo || meta?.region || ''),
-          c.sucursal,
-          `${c.nombre_comercial || c.razon_social || ''} ${c.zona || ''} ${c.ciudad || ''} ${c.direccion || ''} ${c.estado || ''}`
-        );
-        return {
-          id: String(c.id),
-          codigo: String(c.codigo_cliente || '').trim(),
-          nombre: String(c.nombre_comercial || c.razon_social || '').trim(),
-          zona: String(c.zona_catalogo?.nombre || c.zona || c.ciudad || reg).trim(),
-          cadena: String(c.cadena?.nombre || c.canal || '').trim() || undefined,
-          region: reg,
-        };
+    const requestedCanonicalRegion =
+      regionFilter === 'Valencia'
+        ? 'CENTRO'
+        : regionFilter === 'Occidente'
+          ? 'OCCIDENTE'
+          : undefined;
+    const raw: ClienteConVendedor[] = await obtenerClientesMaestros({
+      soloActivos: true,
+      ...(requestedCanonicalRegion ? { region: requestedCanonicalRegion } : {}),
+    });
+    const mapped: PortalClientOption[] = [];
+    for (const c of raw) {
+      if (!c || (!c.nombre_comercial && !c.razon_social)) continue;
+      const meta = c.metadata as Record<string, unknown> | undefined;
+      const explicitMetaRegion = String(meta?.region_codigo || meta?.region || '').trim();
+      const rawText = `${c.nombre_comercial || c.razon_social || ''} ${c.zona || ''} ${c.ciudad || ''} ${c.direccion || ''} ${c.estado || ''}`;
+      const inferredCanonical =
+        inferCanonicalSucursalFromText(explicitMetaRegion || c.sucursal || '') ??
+        inferCanonicalSucursalFromText(rawText);
+
+      // Si el servidor filtró por región y el cliente no contradice explícitamente la sede activa,
+      // conservar su pertenencia a la sede solicitada; jamás filtrar clientes de la otra sede.
+      if (requestedCanonicalRegion && inferredCanonical && inferredCanonical !== requestedCanonicalRegion) {
+        continue;
+      }
+
+      const reg: 'Occidente' | 'Valencia' = inferredCanonical
+        ? inferredCanonical === 'CENTRO'
+          ? 'Valencia'
+          : 'Occidente'
+        : regionFilter && regionFilter !== 'TODAS'
+          ? regionFilter
+          : inferRegionFromText(explicitMetaRegion, c.sucursal, rawText);
+
+      mapped.push({
+        id: String(c.id),
+        codigo: String(c.codigo_cliente || '').trim(),
+        nombre: String(c.nombre_comercial || c.razon_social || '').trim(),
+        zona: String(c.zona_catalogo?.nombre || c.zona || c.ciudad || reg).trim(),
+        cadena: String(c.cadena?.nombre || c.canal || '').trim() || undefined,
+        region: reg,
       });
+    }
 
     if (regionFilter && regionFilter !== 'TODAS') {
-      const byRegion = mapped.filter((c) => c.region === regionFilter);
-      if (byRegion.length > 0) return byRegion;
+      return mapped.filter((c) => c.region === regionFilter);
     }
     return mapped;
   } catch {

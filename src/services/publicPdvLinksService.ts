@@ -377,19 +377,96 @@ export async function obtenerDatosPdvPorToken(
           unidad_medida: p.unidad_medida,
         }));
       }
-      return filtered.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+      return filtered.sort((a, b) =>
+        String(a?.nombre ?? '').localeCompare(String(b?.nombre ?? ''), 'es')
+      );
     })();
+
+    const normalizeTienda = (item: unknown): PublicPdvTiendaItem | null => {
+      if (!item || typeof item !== 'object') return null;
+      const r = item as Record<string, unknown>;
+      const id = String(r.id ?? '').trim();
+      const nombre = String(r.nombre_comercial ?? '').trim();
+      if (!id && !nombre) return null;
+      return {
+        id: id || nombre,
+        codigo_cliente: r.codigo_cliente != null ? String(r.codigo_cliente).trim() : null,
+        nombre_comercial: nombre || id,
+        ciudad: r.ciudad != null ? String(r.ciudad) : null,
+        estado: r.estado != null ? String(r.estado) : null,
+        zona: r.zona != null ? String(r.zona) : null,
+        ruta: r.ruta != null ? String(r.ruta) : null,
+        latitud: typeof r.latitud === 'number' && Number.isFinite(r.latitud) ? r.latitud : null,
+        longitud: typeof r.longitud === 'number' && Number.isFinite(r.longitud) ? r.longitud : null,
+        radio_geocerca_m:
+          typeof r.radio_geocerca_m === 'number' && Number.isFinite(r.radio_geocerca_m)
+            ? r.radio_geocerca_m
+            : null,
+      };
+    };
+
+    const normalizePromotora = (item: unknown): PublicPdvPromotoraItem | null => {
+      if (!item || typeof item !== 'object') return null;
+      const r = item as Record<string, unknown>;
+      const id = String(r.id ?? '').trim();
+      const nombre = String(r.nombre_completo ?? '').trim();
+      if (!id && !nombre) return null;
+      return {
+        id: id || nombre,
+        nombre_completo: nombre || id,
+        categoria: String(r.categoria ?? 'Fijas').trim() || 'Fijas',
+      };
+    };
+
+    const normalizeDegustacion = (item: unknown): PublicPdvDegustacionAutorizadaItem | null => {
+      if (!item || typeof item !== 'object') return null;
+      const r = item as Record<string, unknown>;
+      const degId = String(r.degustacion_id ?? '').trim();
+      if (!degId) return null;
+      return {
+        degustacion_id: degId,
+        fuente: r.fuente === 'survey' ? 'survey' : 'cronograma',
+        survey_origen_id: r.survey_origen_id != null ? String(r.survey_origen_id) : null,
+        fecha: String(r.fecha ?? '').trim(),
+        turno: String(r.turno ?? 'Mañana').trim(),
+        cliente_nombre: String(r.cliente_nombre ?? '').trim(),
+        cliente_codigo: r.cliente_codigo != null ? String(r.cliente_codigo) : null,
+        zona_direccion: r.zona_direccion != null ? String(r.zona_direccion) : null,
+        producto_resumen: String(r.producto_resumen ?? '').trim(),
+        productos: Array.isArray(r.productos) ? r.productos : [],
+        promotora_id: r.promotora_id != null ? String(r.promotora_id) : null,
+        promotora_nombre: r.promotora_nombre != null ? String(r.promotora_nombre) : null,
+        vendedor_fdv: r.vendedor_fdv != null ? String(r.vendedor_fdv) : null,
+        estado: String(r.estado ?? '').trim(),
+      };
+    };
 
     const payload: PublicPdvBootstrapPayload = {
       sucursal,
-      tiendas: Array.isArray(raw.tiendas) ? (raw.tiendas as PublicPdvTiendaItem[]) : [],
+      tiendas: Array.isArray(raw.tiendas)
+        ? raw.tiendas.map(normalizeTienda).filter((x): x is PublicPdvTiendaItem => x !== null)
+        : [],
       promotoras: Array.isArray(raw.promotoras)
-        ? (raw.promotoras as PublicPdvPromotoraItem[])
+        ? raw.promotoras
+            .map(normalizePromotora)
+            .filter((x): x is PublicPdvPromotoraItem => x !== null)
         : [],
       degustacionesAutorizadas: Array.isArray(raw.degustaciones_autorizadas)
-        ? (raw.degustaciones_autorizadas as PublicPdvDegustacionAutorizadaItem[])
+        ? raw.degustaciones_autorizadas
+            .map(normalizeDegustacion)
+            .filter((x): x is PublicPdvDegustacionAutorizadaItem => x !== null)
         : [],
-      productos: resolvedProductos,
+      productos: resolvedProductos
+        .filter((p): p is PublicPdvProductoNacionalItem => Boolean(p && typeof p === 'object'))
+        .map((p) => ({
+          id: String(p.id ?? p.codigo ?? p.nombre ?? ''),
+          codigo: String(p.codigo ?? '').trim(),
+          nombre: String(p.nombre ?? '').trim(),
+          categoria: p.categoria != null ? String(p.categoria) : null,
+          marca: p.marca != null ? String(p.marca) : null,
+          unidad_medida: p.unidad_medida != null ? String(p.unidad_medida) : null,
+        }))
+        .filter((p) => p.nombre.length > 0),
       serverTime: String(raw.server_time ?? new Date().toISOString()),
       fromOfflineCache: false,
     };
@@ -412,9 +489,34 @@ export async function obtenerDatosPdvPorToken(
       try {
         const cachedRaw = window.localStorage.getItem(snapshotKey);
         if (cachedRaw) {
-          const parsed = JSON.parse(cachedRaw) as PublicPdvBootstrapPayload;
+          const parsed = JSON.parse(cachedRaw) as Partial<PublicPdvBootstrapPayload> | null;
           if (parsed && (parsed.sucursal === 'CENTRO' || parsed.sucursal === 'OCCIDENTE')) {
-            return { ...parsed, fromOfflineCache: true };
+            return {
+              sucursal: parsed.sucursal,
+              tiendas: Array.isArray(parsed.tiendas)
+                ? parsed.tiendas.filter((t): t is PublicPdvTiendaItem =>
+                    Boolean(t && typeof t === 'object' && typeof t.nombre_comercial === 'string')
+                  )
+                : [],
+              promotoras: Array.isArray(parsed.promotoras)
+                ? parsed.promotoras.filter((p): p is PublicPdvPromotoraItem =>
+                    Boolean(p && typeof p === 'object' && typeof p.nombre_completo === 'string')
+                  )
+                : [],
+              degustacionesAutorizadas: Array.isArray(parsed.degustacionesAutorizadas)
+                ? parsed.degustacionesAutorizadas.filter(
+                    (d): d is PublicPdvDegustacionAutorizadaItem =>
+                      Boolean(d && typeof d === 'object' && typeof d.degustacion_id === 'string')
+                  )
+                : [],
+              productos: Array.isArray(parsed.productos)
+                ? parsed.productos.filter((p): p is PublicPdvProductoNacionalItem =>
+                    Boolean(p && typeof p === 'object' && typeof p.nombre === 'string')
+                  )
+                : [],
+              serverTime: String(parsed.serverTime ?? new Date().toISOString()),
+              fromOfflineCache: true,
+            };
           }
         }
       } catch {
