@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../../context/AppContext';
+import { getOfficialCaracasTodayYmd } from '../../utils/serverCaracasClock';
 import {
   Calendar,
   MapPin,
@@ -2532,7 +2533,7 @@ export const FieldPromotoraView: React.FC = () => {
     promoterObservation: string;
     region: FieldRegionBucket;
   }>({
-    date: new Date().toISOString().slice(0, 10),
+    date: getOfficialCaracasTodayYmd(),
     storeName: '',
     promoterName: '',
     productName: '',

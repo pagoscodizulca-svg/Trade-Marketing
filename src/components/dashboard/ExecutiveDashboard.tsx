@@ -1,5 +1,6 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { getOfficialCaracasTodayYmd } from '../../utils/serverCaracasClock';
 import {
   TrendingUp,
   TrendingDown,
@@ -1553,7 +1554,7 @@ export const ExecutiveDashboard: React.FC<{
         generatedBy: 'Torre de Control',
         sheets: buildFinancialExportSheets(),
       },
-      `kpis-ejecutivo-${new Date().toISOString().slice(0, 10)}`
+      `kpis-ejecutivo-${getOfficialCaracasTodayYmd()}`
     );
   };
 
@@ -1584,7 +1585,7 @@ export const ExecutiveDashboard: React.FC<{
           },
         ],
       },
-      `informe-ejecutivo-${new Date().toISOString().slice(0, 10)}`
+      `informe-ejecutivo-${getOfficialCaracasTodayYmd()}`
     );
   };
 

@@ -19,6 +19,7 @@ import type {
   ShelfScanAiDetectionResult,
 } from '../../types';
 import { getCaracasTodayYmd } from '../../types/attendanceEvidences';
+import { formatCaracasTime24hFromUtcMs, getOfficialNowDate } from '../../utils/serverCaracasClock';
 import {
   PORTAL_MERCHANDISING_ACTIVITIES,
   PORTAL_STORE_MANAGER_ROLES,
@@ -62,18 +63,7 @@ function formatSafeFixed(value: unknown, decimals = 2): string {
 }
 
 function getCaracasClock24h(): string {
-  const now = new Date();
-  try {
-    return now.toLocaleTimeString('es-VE', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: 'America/Caracas',
-    });
-  } catch {
-    const shifted = new Date(now.getTime() - 4 * 60 * 60 * 1000);
-    return `${String(shifted.getUTCHours()).padStart(2, '0')}:${String(shifted.getUTCMinutes()).padStart(2, '0')}`;
-  }
+  return formatCaracasTime24hFromUtcMs(getOfficialNowDate().getTime());
 }
 
 async function normalizeMerchCameraPhotoFile(file: File): Promise<File> {

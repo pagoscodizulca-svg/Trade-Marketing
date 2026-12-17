@@ -55,6 +55,13 @@ import {
   enqueuePortalAttendanceAction,
   isTransientOfflineOrNetworkError,
 } from '../../services/portalOfflineQueueService';
+import {
+  getOfficialNowDate,
+  getServerClockDriftInfo,
+  subscribeServerClock,
+  syncOfficialServerClock,
+  type ServerClockDriftInfo,
+} from '../../utils/serverCaracasClock';
 
 interface PortalAsistenciaTabProps {
   context: PortalPromotoraContext;
@@ -80,7 +87,10 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
   onNotify,
   onActionQueuedOffline,
 }) => {
-  const todayYmd = getCaracasTodayYmd();
+  const [todayYmd, setTodayYmd] = useState<string>(() => getCaracasTodayYmd());
+  const [clockDrift, setClockDrift] = useState<ServerClockDriftInfo>(() =>
+    getServerClockDriftInfo()
+  );
   const [initialDraft] = useState(() => loadPortalAsistenciaDraft());
   const hasPreservedDraftSlotRef = useRef(Boolean(initialDraft?.selectedSlot));
   const activeStoreRef = useRef<string>(activeStore);
@@ -158,11 +168,43 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
     [safeActiveStore, context.promotoraId, selectedSlot, selectedZona]
   );
 
-  // Reloj VE en vivo
+  // Reloj VE en vivo sincronizado con el servidor oficial (inmune a reloj adelantado/atrasado en iOS/Android)
   const [clockInfo, setClockInfo] = useState(() => getCaracasClockAndPunctuality());
   useEffect(() => {
-    const id = window.setInterval(() => setClockInfo(getCaracasClockAndPunctuality()), 15_000);
-    return () => window.clearInterval(id);
+    const refreshClockAndDay = () => {
+      setClockInfo(getCaracasClockAndPunctuality());
+      const nextYmd = getCaracasTodayYmd();
+      setTodayYmd((prev) => (prev === nextYmd ? prev : nextYmd));
+      setClockDrift(getServerClockDriftInfo());
+    };
+
+    const unsubscribe = subscribeServerClock(() => {
+      refreshClockAndDay();
+    });
+
+    const triggerSync = () => {
+      void syncOfficialServerClock().then(() => {
+        refreshClockAndDay();
+      });
+    };
+
+    triggerSync();
+
+    const id = window.setInterval(refreshClockAndDay, 15_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerSync();
+    };
+    window.addEventListener('focus', triggerSync);
+    window.addEventListener('online', triggerSync);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(id);
+      window.removeEventListener('focus', triggerSync);
+      window.removeEventListener('online', triggerSync);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   const selectedClientMeta = useMemo(() => {
@@ -752,6 +794,17 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
                 <strong className="text-sky-400">Hasta las 9:15 AM</strong>
               </div>
             </div>
+            {clockDrift.hasSignificantDrift && (
+              <div
+                data-testid="asistencia-server-clock-adjusted"
+                className="px-2.5 py-1.5 rounded-xl bg-amber-950/50 border border-amber-500/40 text-[10px] font-mono text-amber-200 flex items-center gap-1.5"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  Reloj del equipo desfasado: fecha y hora ajustadas automáticamente a Venezuela oficial ({todayYmd}).
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Estado de Jornada de Hoy (Condicional FIJA=2 / EVENTUAL=4) */}
@@ -968,8 +1021,8 @@ export const PortalAsistenciaTab: React.FC<PortalAsistenciaTabProps> = ({
                           lng: context.region === 'Valencia' ? -68.00765 : -71.64058,
                           accuracyMeters: 25,
                           locationSource: 'ip_fallback',
-                          capturedAtMs: Date.now(),
-                          capturedAtIso: new Date().toISOString(),
+                          capturedAtMs: getOfficialNowDate().getTime(),
+                          capturedAtIso: getOfficialNowDate().toISOString(),
                           label: `Sede ${context.region}`,
                         });
                       }}

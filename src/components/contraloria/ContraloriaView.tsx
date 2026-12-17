@@ -29,6 +29,7 @@ import {
   SUCURSAL_LABELS,
   type OperativeSucursal,
 } from '../../services/userManagementService';
+import { getOfficialCaracasTodayYmd } from '../../utils/serverCaracasClock';
 
 export type ContraloriaSubTab =
   | 'bandeja_entrada'
@@ -85,7 +86,7 @@ export const ContraloriaView: React.FC = () => {
   // Modal: Radicar Nueva Requisición Oficial
   const [isNewReqModalOpen, setIsNewReqModalOpen] = useState<boolean>(false);
   const [newReqCode, setNewReqCode] = useState<string>('');
-  const [newReqDate, setNewReqDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [newReqDate, setNewReqDate] = useState<string>(() => getOfficialCaracasTodayYmd());
   const [newReqPurpose, setNewReqPurpose] = useState<string>('');
   const [newReqRecipient, setNewReqRecipient] = useState<string>('');
   const [newReqDestination, setNewReqDestination] = useState<string>('');
@@ -112,8 +113,8 @@ export const ContraloriaView: React.FC = () => {
   const [campCodigo, setCampCodigo] = useState<string>('');
   const [campNombre, setCampNombre] = useState<string>('');
   const [campMarca, setCampMarca] = useState<'ASTURIAS' | 'VENCAMPO' | 'GENERAL'>('ASTURIAS');
-  const [campInicio, setCampInicio] = useState<string>(() => new Date().toISOString().slice(0, 10));
-  const [campFin, setCampFin] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [campInicio, setCampInicio] = useState<string>(() => getOfficialCaracasTodayYmd());
+  const [campFin, setCampFin] = useState<string>(() => getOfficialCaracasTodayYmd());
 
   const [presPeriodo, setPresPeriodo] = useState<string>(() => new Date().toISOString().slice(0, 7));
   const [presCategoria, setPresCategoria] = useState<string>('Degustaciones BTL');
@@ -128,7 +129,7 @@ export const ContraloriaView: React.FC = () => {
 
   const handleOpenNewReqModal = () => {
     setNewReqCode('AUTO');
-    setNewReqDate(new Date().toISOString().slice(0, 10));
+    setNewReqDate(getOfficialCaracasTodayYmd());
     setNewReqPurpose('');
     setNewReqRecipient('');
     setNewReqDestination('');
@@ -420,7 +421,7 @@ export const ContraloriaView: React.FC = () => {
 
   const handleExportContraloriaXlsx = async () => {
     const { downloadExecutiveWorkbookXlsx } = await import('../../utils/excelWordExport');
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getOfficialCaracasTodayYmd();
     await downloadExecutiveWorkbookXlsx(
       {
         title: 'Contraloría Interna · Requisiciones, Conciliación y Presupuestos',
@@ -491,7 +492,7 @@ export const ContraloriaView: React.FC = () => {
 
   const handleExportContraloriaDocx = async () => {
     const { downloadDocxReport } = await import('../../utils/excelWordExport');
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getOfficialCaracasTodayYmd();
     await downloadDocxReport(
       {
         title: 'Acta de Auditoría, Conciliación y Paz y Salvo',

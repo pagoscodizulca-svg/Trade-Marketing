@@ -1,4 +1,5 @@
 import { normalizeExcelDate } from './excelDateNormalizer';
+import { getOfficialNowDate } from './serverCaracasClock';
 
 // ============================================================================
 // MOTOR PURO DE CICLO SEMANAL ISO EN ZONA OFICIAL `America/Caracas` (UTC-4)
@@ -527,14 +528,14 @@ export function getPastCaracasWeeksRange(
 
 export type TastingAuthorizationBadgeState = 'AUTORIZADA' | 'NO_AUTORIZADA' | 'PENDIENTE';
 
-export function getCaracasTodayYmd(instant: Date | number | string = new Date()): string {
-  return extractCaracasWallClockParts(instant).ymd;
+export function getCaracasTodayYmd(instant?: Date | number | string): string {
+  return extractCaracasWallClockParts(instant !== undefined ? instant : getOfficialNowDate()).ymd;
 }
 
 export function getMsUntilNextCaracasMidnight(
-  instant: Date | number | string = new Date()
+  instant?: Date | number | string
 ): number {
-  const dt = toInstantDate(instant);
+  const dt = toInstantDate(instant !== undefined ? instant : getOfficialNowDate());
   const parts = extractCaracasWallClockParts(dt);
   const nextDayUtcAnchor = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
   const tomorrowYmd = formatUtcAnchorToYmd(nextDayUtcAnchor);
@@ -544,10 +545,10 @@ export function getMsUntilNextCaracasMidnight(
 
 export function isTastingBeforeTodayCaracas(
   rawEventDate: unknown,
-  referenceNow: Date | number | string = new Date(),
+  referenceNow?: Date | number | string,
   fallbackDate?: unknown
 ): boolean {
-  const todayCaracasYmd = getCaracasTodayYmd(referenceNow);
+  const todayCaracasYmd = getCaracasTodayYmd(referenceNow !== undefined ? referenceNow : getOfficialNowDate());
   const eventDateYmd = resolveTastingEventCaracasYmd(rawEventDate, fallbackDate);
   if (!eventDateYmd) return false;
   return eventDateYmd < todayCaracasYmd;

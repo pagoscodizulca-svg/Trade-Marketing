@@ -23,6 +23,7 @@ import {
   inferCanonicalSucursalFromText,
 } from '../../utils/regionalSyncClassifier';
 import type { TastingScheduleItem } from '../field/FieldPromotoraView';
+import { getOfficialCaracasTodayYmd } from '../../utils/serverCaracasClock';
 
 interface GlobalExportPdfModalProps {
   isOpen: boolean;
@@ -79,7 +80,7 @@ export const GlobalExportPdfModal: React.FC<GlobalExportPdfModalProps> = ({
     formatCanonicalSucursalBadge(activeCanonicalSucursal) ??
     SUCURSAL_LABELS[effectiveSucursal] ??
     String(effectiveSucursal);
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getOfficialCaracasTodayYmd();
   const sucursalSlug = String(activeCanonicalSucursal ?? effectiveSucursal).toLowerCase();
 
   const buildModule1TastingItems = (): TastingScheduleItem[] => {

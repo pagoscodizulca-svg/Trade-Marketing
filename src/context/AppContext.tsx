@@ -82,6 +82,10 @@ import {
   getMsUntilNextCaracasMidnight,
   MAX_SAFE_TIMEOUT_MS,
 } from '../utils/caracasWeekCycle';
+import {
+  subscribeServerClock,
+  syncOfficialServerClock,
+} from '../utils/serverCaracasClock';
 import { isStrictAdminRole } from '../services/degustacionesWeeklyCycleService';
 import {
   SUCURSAL_LABELS,
@@ -1376,6 +1380,11 @@ export const AppProvider: React.FC<{
     let rolloverTimerId: number | undefined;
     let lastCaracasDayYmd = getCaracasTodayYmd();
 
+    void syncOfficialServerClock();
+    const unsubClock = subscribeServerClock(() => {
+      triggerActiveSessionRolloverSync(false);
+    });
+
     const triggerActiveSessionRolloverSync = (forceRefresh: boolean) => {
       const bounds = getCaracasWeekCycleBounds();
       const currentDayYmd = bounds.todayCaracasYmd;
@@ -1439,6 +1448,7 @@ export const AppProvider: React.FC<{
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      unsubClock();
       if (rolloverTimerId !== undefined) {
         window.clearTimeout(rolloverTimerId);
       }

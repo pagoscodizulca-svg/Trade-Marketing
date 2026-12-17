@@ -24,6 +24,7 @@ import {
   isSupabaseConfigured,
 } from './supabaseClient';
 import { OPERATIVE_SUCURSALES } from './userManagementService';
+import { getOfficialCaracasTodayYmd } from '../utils/serverCaracasClock';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -277,7 +278,7 @@ export async function upsertTarifarioCostoTrade(
     unidad_medida: parsed.unidad_medida,
     costo_unitario_usd: parsed.costo_unitario_usd,
     precio_referencia_usd: parsed.precio_referencia_usd,
-    vigente_desde: parsed.vigente_desde || new Date().toISOString().slice(0, 10),
+    vigente_desde: parsed.vigente_desde || getOfficialCaracasTodayYmd(),
     vigente_hasta: parsed.vigente_hasta ?? null,
     activo: parsed.activo,
     ...(parsed.sucursal ? { sucursal: parsed.sucursal } : {}),
@@ -484,7 +485,7 @@ export async function createRequisitionInSupabase(
       campana_id: req.campanaId ?? null,
       presupuesto_id: req.presupuestoId ?? null,
       fecha_solicitud: req.requestDate || new Date().toLocaleDateString('es-VE'),
-      fecha_iso: new Date().toISOString().slice(0, 10),
+      fecha_iso: getOfficialCaracasTodayYmd(),
       departamento_destino: req.targetDepartment || 'CONTRALORÍA',
       proposito_campana: req.campaignOrPurpose || 'Degustación y activación comercial',
       departamento_solicitante: req.applicantDepartment || 'MERCADEO Y PUBLICIDAD',

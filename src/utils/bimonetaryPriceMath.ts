@@ -1,3 +1,5 @@
+import { formatCaracasYmdFromUtcMs, getOfficialNowDate } from './serverCaracasClock';
+
 /**
  * Motor Matemático Bimonetario Inmutable (USD / VES - BCV) y Analítica de Precios.
  *
@@ -272,23 +274,9 @@ export function evaluateCompetitorPriceDrop(params: {
 /**
  * Obtiene la fecha YYYY-MM-DD actual en la zona horaria oficial de Venezuela (`America/Caracas`).
  */
-export function getCaracasIsoDate(now: Date = new Date()): string {
-  try {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'America/Caracas',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(now);
-    const y = parts.find((p) => p.type === 'year')?.value;
-    const m = parts.find((p) => p.type === 'month')?.value;
-    const d = parts.find((p) => p.type === 'day')?.value;
-    if (y && m && d) return `${y}-${m}-${d}`;
-  } catch {
-    // Fallback UTC-4 manual
-  }
-  const shifted = new Date(now.getTime() - 4 * 60 * 60 * 1000);
-  return shifted.toISOString().slice(0, 10);
+export function getCaracasIsoDate(now?: Date): string {
+  const safeNow = now instanceof Date && !Number.isNaN(now.getTime()) ? now : getOfficialNowDate();
+  return formatCaracasYmdFromUtcMs(safeNow.getTime());
 }
 
 /**

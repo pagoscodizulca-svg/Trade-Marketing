@@ -97,6 +97,10 @@ import {
 import type { RutaPromotoraRecord } from '../../types/degustacionesPipeline';
 import { getCaracasTodayYmd } from '../../utils/caracasWeekCycle';
 import {
+  subscribeServerClock,
+  syncOfficialServerClock,
+} from '../../utils/serverCaracasClock';
+import {
   navigateTo,
   pathForPortalSubTab,
   resolvePortalSubTab,
@@ -730,7 +734,35 @@ export const PromotoraRutaPortalView: React.FC<PromotoraRutaPortalViewProps> = (
       .sort((a, b) => a.label.localeCompare(b.label, 'es'));
   }, [activeRoutesList, isSuperAdminMode]);
 
-  const todayYmd = getCaracasTodayYmd();
+  const [todayYmd, setTodayYmd] = useState<string>(() => getCaracasTodayYmd());
+
+  useEffect(() => {
+    const syncDay = () => {
+      const nextYmd = getCaracasTodayYmd();
+      setTodayYmd((prev) => (prev === nextYmd ? prev : nextYmd));
+    };
+    const unsubscribe = subscribeServerClock(syncDay);
+    const triggerClockSync = () => {
+      void syncOfficialServerClock().then(syncDay);
+    };
+    triggerClockSync();
+
+    const intervalId = window.setInterval(syncDay, 30_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerClockSync();
+    };
+    window.addEventListener('focus', triggerClockSync);
+    window.addEventListener('online', triggerClockSync);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', triggerClockSync);
+      window.removeEventListener('online', triggerClockSync);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const filteredRoutes = useMemo(() => {
     return activeRoutesList.filter((r) => {

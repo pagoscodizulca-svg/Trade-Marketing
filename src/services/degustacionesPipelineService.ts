@@ -1,4 +1,5 @@
 import type { Store } from '../types';
+import { getOfficialCaracasTodayYmd } from '../utils/serverCaracasClock';
 import type {
   ArchivoPlanificacionExtension,
   CargaArchivoRecord,
@@ -1148,7 +1149,7 @@ export async function syncApprovedOccidenteDegustacionToModule2(params: {
     'OCCIDENTE';
 
   const basePayload: Record<string, unknown> = {
-    fecha: /^\d{4}-\d{2}-\d{2}$/.test(params.fecha) ? params.fecha : new Date().toISOString().slice(0, 10),
+    fecha: /^\d{4}-\d{2}-\d{2}$/.test(params.fecha) ? params.fecha : getOfficialCaracasTodayYmd(),
     turno: params.turno,
     hora_inicio: shiftHours.ini,
     hora_fin: shiftHours.fin,

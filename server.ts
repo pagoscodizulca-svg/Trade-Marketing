@@ -228,11 +228,28 @@ app.use('/api', buildApiOriginGuard({ allowedOrigins: ALLOWED_ORIGINS, isProduct
 app.use(express.json({ limit: '10mb' }));
 
 // ============================================================================
-// 1. HEALTH CHECK MÍNIMO (sin puertos, entorno ni versiones) + MÉTRICAS PROTEGIDAS
+// 1. HEALTH CHECK MÍNIMO (sin puertos, entorno ni versiones) + RELOJ OFICIAL VE
 // ============================================================================
 app.get('/api/health', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Server-Time-Ms', String(Date.now()));
   res.json({ status: 'ok' });
+});
+
+app.get('/api/server-time', (_req: Request, res: Response) => {
+  const now = new Date();
+  const caracasShifted = new Date(now.getTime() - 4 * 60 * 60 * 1000);
+  const caracasDateYmd = `${String(caracasShifted.getUTCFullYear()).padStart(4, '0')}-${String(
+    caracasShifted.getUTCMonth() + 1
+  ).padStart(2, '0')}-${String(caracasShifted.getUTCDate()).padStart(2, '0')}`;
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Server-Time-Ms', String(now.getTime()));
+  res.json({
+    serverEpochMs: now.getTime(),
+    serverIso: now.toISOString(),
+    caracasDateYmd,
+    timeZone: 'America/Caracas',
+  });
 });
 
 app.get('/api/admin/metrics', requireSuperAdminAuth, (_req: Request, res: Response) => {

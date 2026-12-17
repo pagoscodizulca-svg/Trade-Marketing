@@ -6,6 +6,7 @@ import type {
   SolicitudProductoContraloria,
 } from '../types';
 import type { TastingScheduleItem } from '../components/field/FieldPromotoraView';
+import { getOfficialCaracasTodayYmd, getOfficialNowDate } from './serverCaracasClock';
 
 // jsPDF y jsPDF-AutoTable se cargan bajo demanda (solo al exportar) para reducir el bundle inicial
 const loadPdfLibs = async () => {
@@ -15,8 +16,9 @@ const loadPdfLibs = async () => {
 
 // Helper to format date and time in Venezuelan local standard
 export const getFormattedTimestamp = () => {
-  const now = new Date();
+  const now = getOfficialNowDate();
   return now.toLocaleString('es-VE', {
+    timeZone: 'America/Caracas',
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -284,7 +286,7 @@ export const exportTastingSchedulePdf = async (
     addCodizulcaFooter(doc, totalPages);
   }
 
-  doc.save(`codizulca_degustaciones_${viewMode}_${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(`codizulca_degustaciones_${viewMode}_${getOfficialCaracasTodayYmd()}.pdf`);
 };
 
 // ---------------------------------------------------------------------------------
@@ -409,7 +411,7 @@ export const exportScheduleMatrixPdf = async (
     addCodizulcaFooter(doc, totalPages);
   }
 
-  doc.save(`codizulca_matriz_general_pdvs_${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(`codizulca_matriz_general_pdvs_${getOfficialCaracasTodayYmd()}.pdf`);
 };
 
 // ---------------------------------------------------------------------------------
@@ -1094,7 +1096,7 @@ export const exportPromotoraReportsPdf = async (
     addCodizulcaFooter(doc, totalPages);
   }
 
-  doc.save(`codizulca_informe_${reportType}_${new Date().toISOString().slice(0, 10)}.pdf`);
+  doc.save(`codizulca_informe_${reportType}_${getOfficialCaracasTodayYmd()}.pdf`);
 };
 
 // ---------------------------------------------------------------------------------

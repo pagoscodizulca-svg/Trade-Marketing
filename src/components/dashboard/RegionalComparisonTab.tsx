@@ -27,6 +27,7 @@ import {
   isOperativeSucursal,
   type OperativeSucursal,
 } from '../../services/userManagementService';
+import { getOfficialCaracasTodayYmd } from '../../utils/serverCaracasClock';
 
 export interface RegionalComparisonTabProps {
   initialRows?: RegionalComparisonRow[];
@@ -207,7 +208,7 @@ export const RegionalComparisonTab: React.FC<RegionalComparisonTabProps> = ({
     setExportingFormat('xlsx');
     try {
       const { downloadExecutiveWorkbookXlsx } = await import('../../utils/excelWordExport');
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = getOfficialCaracasTodayYmd();
 
       await downloadExecutiveWorkbookXlsx(
         {
@@ -387,7 +388,7 @@ export const RegionalComparisonTab: React.FC<RegionalComparisonTabProps> = ({
         alternateRowStyles: { fillColor: [248, 248, 250] },
       });
 
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = getOfficialCaracasTodayYmd();
       doc.save(`Codizulca_Comparativo_Regiones_${stamp}.pdf`);
     } finally {
       setExportingFormat(null);

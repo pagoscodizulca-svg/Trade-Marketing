@@ -14,6 +14,12 @@ import {
 import { isValidCoordinatePair } from '../utils/geofenceHaversine';
 import { isCanvasFrameSolidBlack } from '../utils/cameraFrameGuard';
 import { MAX_RAW_MOBILE_IMAGE_BYTES } from '../utils/attendanceImageCompressor';
+import {
+  formatCaracasTime12hFromUtcMs,
+  getOfficialNowDate,
+  isServerClockSynced,
+  syncOfficialServerClock,
+} from '../utils/serverCaracasClock';
 import type {
   ShelfAiRecommendationPayload,
   ShelfScanMetrics,
@@ -251,9 +257,10 @@ function normalizeOptionalClientSubmissionId(raw?: string | null): string | null
  * Evita que los reportes enviados entre 8:00 p. m. y 11:59 p. m. hora Venezuela
  * cambien al día siguiente (`D+1`) al normalizar fechas en el Módulo de Informes.
  */
-export function getCaracasIsoTimestamp(date: Date = new Date()): string {
-  const utcMs = date.getTime();
-  if (!Number.isFinite(utcMs)) return new Date().toISOString();
+export function getCaracasIsoTimestamp(date?: Date): string {
+  const resolved = date instanceof Date && !Number.isNaN(date.getTime()) ? date : getOfficialNowDate();
+  const utcMs = resolved.getTime();
+  if (!Number.isFinite(utcMs)) return getOfficialNowDate().toISOString();
   // Venezuela es permanentemente UTC-4 (sin horario de verano desde 2016)
   const caracasMs = utcMs - 4 * 60 * 60 * 1000;
   const shifted = new Date(caracasMs);
@@ -387,38 +394,18 @@ const PORTAL_STORAGE_PATH_REGEX =
   /^[A-Za-z0-9_-]{1,64}\/(asistencia|inventario|degustacion|precios|merchandising)\/[A-Za-z0-9_.-]{8,96}\.(jpg|jpeg|png|webp)$/;
 
 export function getCaracasClockAndPunctuality(dateInput?: Date | string): PortalScheduleClockInfo {
-  const dt = dateInput ? (dateInput instanceof Date ? dateInput : new Date(dateInput)) : new Date();
-  const safeDt = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  const dt = dateInput
+    ? dateInput instanceof Date
+      ? dateInput
+      : new Date(dateInput)
+    : getOfficialNowDate();
+  const safeDt = Number.isNaN(dt.getTime()) ? getOfficialNowDate() : dt;
 
   const caracasMs = safeDt.getTime() - 4 * 60 * 60 * 1000;
   const cd = new Date(caracasMs);
 
-  let formattedTime: string;
-  try {
-    formattedTime = safeDt.toLocaleTimeString('es-VE', {
-      timeZone: 'America/Caracas',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  } catch {
-    const rawH = cd.getUTCHours();
-    const ampm = rawH >= 12 ? 'p. m.' : 'a. m.';
-    const h12 = rawH % 12 === 0 ? 12 : rawH % 12;
-    formattedTime = `${String(h12).padStart(2, '0')}:${String(cd.getUTCMinutes()).padStart(2, '0')} ${ampm}`;
-  }
-
-  let formattedDate: string;
-  try {
-    formattedDate = safeDt.toLocaleDateString('es-VE', {
-      timeZone: 'America/Caracas',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    });
-  } catch {
-    formattedDate = `${String(cd.getUTCDate()).padStart(2, '0')}/${String(cd.getUTCMonth() + 1).padStart(2, '0')}/${cd.getUTCFullYear()}`;
-  }
+  const formattedTime = formatCaracasTime12hFromUtcMs(safeDt.getTime());
+  const formattedDate = `${String(cd.getUTCDate()).padStart(2, '0')}/${String(cd.getUTCMonth() + 1).padStart(2, '0')}/${cd.getUTCFullYear()}`;
 
   const hourFloat = cd.getUTCHours() + cd.getUTCMinutes() / 60;
 
@@ -1499,7 +1486,21 @@ export async function submitPortalAttendanceEvidence(params: {
       ? Math.min(100_000, Math.max(0, Math.round(params.gpsAccuracy)))
       : null;
 
-  const fechaJornada = params.fechaJornada || getCaracasTodayYmd();
+  if (!params.clientOverride && !isServerClockSynced()) {
+    await syncOfficialServerClock({ timeoutMs: 1800 });
+  }
+  const officialTodayYmd = getCaracasTodayYmd();
+  // Si el reloj del teléfono iba adelantado (p. ej. mañana) y ya sincronizamos con el servidor,
+  // impedir que se envíe una fecha futura que bloquee el cierre de jornada.
+  let fechaJornada = params.fechaJornada || officialTodayYmd;
+  if (
+    !params.clientOverride &&
+    !context.isManagerOrAdmin &&
+    isServerClockSynced() &&
+    fechaJornada > officialTodayYmd
+  ) {
+    fechaJornada = officialTodayYmd;
+  }
   const clock = getCaracasClockAndPunctuality();
   const watermark = `CODIZULCA ASISTENCIA • ${slotFoto} • ${cleanPdv.slice(0, 26)} • ${clock.formattedDate} ${clock.formattedTime} • ${sourceStamp} ${safeLat.toFixed(4)},${safeLng.toFixed(4)}`;
 
@@ -1572,9 +1573,25 @@ export async function submitPortalAttendanceEvidence(params: {
       location_source: locationSource,
     };
 
-    const rpcRes = await client.rpc('rpc_registrar_turno_asistencia', {
+    let rpcRes = await client.rpc('rpc_registrar_turno_asistencia', {
       p_payload: rpcPayload,
     });
+
+    // Auto-recuperación ante reloj adelantado del teléfono (p. ej. iPhone +12h / día siguiente):
+    // si PostgreSQL rechaza con FECHA_FUTURA_NO_PERMITIDA, forzamos sync con servidor y reintentamos 1 vez.
+    if (
+      rpcRes.error &&
+      !params.clientOverride &&
+      /FECHA_FUTURA_NO_PERMITIDA/i.test(String(rpcRes.error.message || ''))
+    ) {
+      await syncOfficialServerClock({ force: true, timeoutMs: 2500 });
+      const correctedYmd = getCaracasTodayYmd();
+      rpcPayload.fecha_jornada = correctedYmd;
+      fechaJornada = correctedYmd;
+      rpcRes = await client.rpc('rpc_registrar_turno_asistencia', {
+        p_payload: rpcPayload,
+      });
+    }
 
     if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === 'object') {
       const dataObj = rpcRes.data as {
