@@ -89,10 +89,12 @@ export const FDV_PLANIFICADOR_RENDER_API_URL =
 
 const supabaseHeaders = (extra?: Record<string, string>): Record<string, string> => {
   const activeJwt = getCachedAccessToken();
+  const activeSucursal = getActiveClientSucursalHeader();
   return {
     apikey: SUPABASE_ANON_KEY,
     Authorization: `Bearer ${activeJwt || SUPABASE_ANON_KEY}`,
     'Content-Type': 'application/json',
+    ...(activeSucursal ? { 'x-sucursal-activa': activeSucursal } : {}),
     ...extra,
   };
 };

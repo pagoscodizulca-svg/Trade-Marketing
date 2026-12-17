@@ -3,8 +3,28 @@ import { z } from 'zod';
 import { getActiveAccessToken } from './authService';
 import { getSupabaseClient, isSupabaseConfigured } from './supabaseClient';
 import { OPERATIVE_SUCURSALES, type OperativeSucursal } from './userManagementService';
+import { normalizeCanonicalSucursal } from '../utils/regionalSyncClassifier';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const MATERIAL_POP_INVENTARIO_COLUMNS =
+  'id, sku, nombre, categoria, marca, unidad, stock_disponible, stock_minimo, activo, sucursal, updated_at, created_at';
+
+export const MATERIAL_POP_ENTREGAS_COLUMNS =
+  'id, material_id, cliente_id, pdv_nombre, promotora_id, responsable_nombre, tipo_movimiento, cantidad, fecha_movimiento, observaciones, sucursal, created_at';
+
+export const INCIDENCIAS_PDV_COLUMNS =
+  'id, codigo_incidencia, cliente_id, pdv_nombre, ruta_id, reportado_por_uid, reportado_por_nombre, responsable_nombre, tipo_incidencia, severidad, descripcion, estado, sla_horas, sla_vence_en, resuelta_en, notas_resolucion, foto_storage_bucket, foto_storage_path, foto_mime_type, foto_sha256_hex, sucursal, created_at';
+
+export const ALERTAS_GEOCERCA_COLUMNS =
+  'id, ruta_id, promotora_id, promotora_nombre, cliente_nombre, accion, distancia_m, radio_permitido_m, motivo, sucursal, created_at';
+
+export function resolvePopSucursalFilterValues(rawSucursal?: string | null): string[] | null {
+  const canonical = normalizeCanonicalSucursal(rawSucursal);
+  if (canonical === 'OCCIDENTE') return ['OCCIDENTE', 'ZULIA'];
+  if (canonical === 'CENTRO') return ['CENTRO', 'VALENCIA', 'CAPITAL'];
+  return null;
+}
 
 export type CategoriaMaterialPop =
   | 'EXHIBIDOR'
@@ -325,7 +345,8 @@ function mapAlertaGeocercaRow(r: Record<string, unknown>): AlertaGeocercaAuditor
 }
 
 export async function fetchPopIncidenciasBundle(
-  customClient?: SupabaseClient
+  customClient?: SupabaseClient,
+  options?: { sucursal?: string | null }
 ): Promise<PopIncidenciasBundle> {
   if (!customClient && !isSupabaseConfigured) {
     return {
@@ -337,27 +358,41 @@ export async function fetchPopIncidenciasBundle(
   }
 
   const client = customClient ?? getSupabaseClient();
+  const branchFilter = resolvePopSucursalFilterValues(options?.sucursal);
+
+  let invQuery = client
+    .from('material_pop_inventario')
+    .select(MATERIAL_POP_INVENTARIO_COLUMNS)
+    .order('nombre', { ascending: true })
+    .limit(500);
+  let movQuery = client
+    .from('material_pop_entregas')
+    .select(MATERIAL_POP_ENTREGAS_COLUMNS)
+    .order('created_at', { ascending: false })
+    .limit(200);
+  let incQuery = client
+    .from('incidencias_pdv')
+    .select(INCIDENCIAS_PDV_COLUMNS)
+    .order('created_at', { ascending: false })
+    .limit(200);
+  let geoQuery = client
+    .from('alertas_geocerca_auditoria')
+    .select(ALERTAS_GEOCERCA_COLUMNS)
+    .order('created_at', { ascending: false })
+    .limit(100);
+
+  if (branchFilter) {
+    invQuery = invQuery.in('sucursal', branchFilter);
+    movQuery = movQuery.in('sucursal', branchFilter);
+    incQuery = incQuery.in('sucursal', branchFilter);
+    geoQuery = geoQuery.in('sucursal', branchFilter);
+  }
+
   const [invRes, movRes, incRes, geoRes] = await Promise.all([
-    client
-      .from('material_pop_inventario')
-      .select('*')
-      .order('nombre', { ascending: true })
-      .limit(500),
-    client
-      .from('material_pop_entregas')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(200),
-    client
-      .from('incidencias_pdv')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(200),
-    client
-      .from('alertas_geocerca_auditoria')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100),
+    invQuery,
+    movQuery,
+    incQuery,
+    geoQuery,
   ]);
 
   if (invRes.error && !isTableMissing(invRes.error)) {
@@ -372,16 +407,16 @@ export async function fetchPopIncidenciasBundle(
 
   return {
     inventarioPop: Array.isArray(invRes.data)
-      ? invRes.data.map((r) => mapMaterialPopRow(r as Record<string, unknown>))
+      ? invRes.data.map((r) => mapMaterialPopRow(r as unknown as Record<string, unknown>))
       : [],
     movimientosPop: Array.isArray(movRes.data)
-      ? movRes.data.map((r) => mapMovimientoPopRow(r as Record<string, unknown>))
+      ? movRes.data.map((r) => mapMovimientoPopRow(r as unknown as Record<string, unknown>))
       : [],
     incidenciasPdv: Array.isArray(incRes.data)
-      ? incRes.data.map((r) => mapIncidenciaPdvRow(r as Record<string, unknown>))
+      ? incRes.data.map((r) => mapIncidenciaPdvRow(r as unknown as Record<string, unknown>))
       : [],
     alertasGeocerca: Array.isArray(geoRes.data)
-      ? geoRes.data.map((r) => mapAlertaGeocercaRow(r as Record<string, unknown>))
+      ? geoRes.data.map((r) => mapAlertaGeocercaRow(r as unknown as Record<string, unknown>))
       : [],
   };
 }

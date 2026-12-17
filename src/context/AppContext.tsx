@@ -751,6 +751,9 @@ export const AppProvider: React.FC<{
     return normalizeCanonicalSucursal(activeSucursal ?? verifiedSucursal);
   }, [activeRegionScope, assignedRegionCodes, activeSucursal, verifiedSucursal]);
 
+  const activeCanonicalSucursalRef = useRef<CanonicalSucursal | null>(activeCanonicalSucursal);
+  activeCanonicalSucursalRef.current = activeCanonicalSucursal;
+
   const effectiveScopedRegions: AllowedRegionCode[] | null = useMemo(() => {
     if (activeRegionScope === 'ALL') return null;
     if (activeRegionScope && activeRegionScope !== 'ASSIGNED') {
@@ -992,35 +995,47 @@ export const AppProvider: React.FC<{
     reconciliationRef.current = reconciliation;
   }, [reconciliation]);
 
+  const refreshFinancialSeqRef = useRef<number>(0);
+
   const refreshFinancialData = useCallback(async () => {
     if (!isSupabaseConfigured || requiresSucursalSelectionRef.current) {
       setIsLoadingFinancial(false);
       return;
     }
+    const seq = ++refreshFinancialSeqRef.current;
     setIsLoadingFinancial(true);
     try {
-      const bundle = await fetchContraloriaFinancialBundle();
+      const bundle = await fetchContraloriaFinancialBundle(undefined, {
+        sucursal: activeCanonicalSucursalRef.current,
+      });
+      if (seq !== refreshFinancialSeqRef.current) {
+        return;
+      }
       setCampanasTrade(bundle.campanas);
       setPresupuestosTrade(bundle.presupuestos);
       setTarifarioCostos(bundle.tarifario);
       setCertificadosPazYSalvo(bundle.certificadosByReqId);
       setRequests(bundle.requisiciones);
 
-      // Resolver URLs firmadas de corta duración para facturas con archivo privado
-      const allFacturaIdsWithFile: string[] = [];
+      // Resolver URLs firmadas de corta duración para facturas con archivo privado (IDs deduplicados)
+      const facturaIdSet = new Set<string>();
       Object.values(bundle.conciliacionesByReqId).forEach((conc) => {
         conc.receipts.forEach((r) => {
           if (r.storagePath && isRealUuid(r.id)) {
-            allFacturaIdsWithFile.push(r.id);
+            facturaIdSet.add(r.id);
           }
         });
       });
+      const allFacturaIdsWithFile = Array.from(facturaIdSet);
 
       let signedUrlMap: Record<string, string> = {};
       if (allFacturaIdsWithFile.length > 0) {
         signedUrlMap = await fetchFiscalReceiptSignedUrls(allFacturaIdsWithFile.slice(0, 50)).catch(
           () => ({})
         );
+      }
+      if (seq !== refreshFinancialSeqRef.current) {
+        return;
       }
 
       const hydratedConcMap: Record<string, InventoryReconciliation> = {};
@@ -1041,17 +1056,21 @@ export const AppProvider: React.FC<{
         (bundle.requisiciones[0]?.id ? hydratedConcMap[bundle.requisiciones[0].id] : undefined);
       if (targetReq) {
         setReconciliation(targetReq);
+      } else {
+        setReconciliation(EMPTY_RECONCILIATION);
       }
     } catch {
       // Si las tablas de Hito 4 aún no se aplican en remoto, conserva el estado actual sin romper la sesión
     } finally {
-      setIsLoadingFinancial(false);
+      if (seq === refreshFinancialSeqRef.current) {
+        setIsLoadingFinancial(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void refreshFinancialData();
-  }, [refreshFinancialData]);
+  }, [refreshFinancialData, activeCanonicalSucursal, verifiedProfile?.userId]);
 
   const selectReconciliationForRequest = useCallback(
     (reqId: string) => {
@@ -1749,6 +1768,9 @@ export const AppProvider: React.FC<{
 
   // Hook reactivo en tiempo real de "SOLICITUD DE PRODUCTOS" (Trade Marketing <-> Contraloría Interna)
   const solicitudesContraloria = useSolicitudesContraloria({
+    disabled: requiresSucursalSelection,
+    activeCanonicalSucursal,
+    scopeKey: `${verifiedProfile?.userId ?? 'local'}:${activeCanonicalSucursal ?? 'ALL'}`,
     onSolicitudCreated: (sol) => {
       addAuditLog(
         'REQUISITION',
@@ -1840,6 +1862,10 @@ export const AppProvider: React.FC<{
           nextRegion === 'CENTRO' ? 'CENTRO' : nextRegion === 'OCCIDENTE' ? 'ZULIA' : null;
         setActiveClientSucursalHeader(compatSucursal);
         activeSucursalRef.current = compatSucursal;
+        activeCanonicalSucursalRef.current =
+          nextRegion === 'ASSIGNED'
+            ? normalizeCanonicalSucursal(assignedRegionCodes[0] ?? compatSucursal)
+            : normalizeCanonicalSucursal(nextRegion);
         effectiveScopedRegionsRef.current =
           nextRegion === 'ASSIGNED'
             ? assignedRegionCodes.length > 0
@@ -1875,6 +1901,8 @@ export const AppProvider: React.FC<{
 
       setActiveClientSucursalHeader(compatSucursal);
       activeSucursalRef.current = compatSucursal;
+      activeCanonicalSucursalRef.current =
+        effectiveNext === 'ALL' ? null : normalizeCanonicalSucursal(effectiveNext);
       effectiveScopedRegionsRef.current = effectiveNext === 'ALL' ? null : [effectiveNext];
       assignedRegionRef.current = null;
       requiresSucursalSelectionRef.current = false;
@@ -1929,6 +1957,8 @@ export const AppProvider: React.FC<{
       // 1. Inyectar cabecera activa `x-sucursal-activa` en el cliente Supabase
       setActiveClientSucursalHeader(normalized);
       activeSucursalRef.current = normalized;
+      activeCanonicalSucursalRef.current =
+        officialRegion === 'ALL' ? null : normalizeCanonicalSucursal(officialRegion);
       effectiveScopedRegionsRef.current = officialRegion === 'ALL' ? null : [officialRegion];
       assignedRegionRef.current = null;
       requiresSucursalSelectionRef.current = false;
@@ -1974,18 +2004,18 @@ export const AppProvider: React.FC<{
     }
   };
 
+  const resolveFinancialTargetSucursal = (): 'OCCIDENTE' | 'CENTRO' =>
+    activeCanonicalSucursal ??
+    normalizeCanonicalSucursal(activeSucursal ?? verifiedSucursal) ??
+    'OCCIDENTE';
+
   const saveCampanaTrade = async (
     input: CampanaTradeInput
   ): Promise<{ success: boolean; message: string; data?: CampanaTrade }> => {
     try {
       const saved = await upsertCampanaTrade({
         ...input,
-        sucursal:
-          input.sucursal ??
-          activeSucursal ??
-          (verifiedSucursal && verifiedSucursal !== 'GLOBAL'
-            ? verifiedSucursal
-            : 'ZULIA'),
+        sucursal: input.sucursal ?? resolveFinancialTargetSucursal(),
       });
       setCampanasTrade((prev) => {
         const exists = prev.some((c) => c.id === saved.id);
@@ -2006,12 +2036,7 @@ export const AppProvider: React.FC<{
     try {
       const saved = await upsertPresupuestoTrade({
         ...input,
-        sucursal:
-          input.sucursal ??
-          activeSucursal ??
-          (verifiedSucursal && verifiedSucursal !== 'GLOBAL'
-            ? verifiedSucursal
-            : 'ZULIA'),
+        sucursal: input.sucursal ?? resolveFinancialTargetSucursal(),
       });
       setPresupuestosTrade((prev) => {
         const exists = prev.some((p) => p.id === saved.id);
@@ -2032,12 +2057,7 @@ export const AppProvider: React.FC<{
     try {
       const saved = await upsertTarifarioCostoTrade({
         ...input,
-        sucursal:
-          input.sucursal ??
-          activeSucursal ??
-          (verifiedSucursal && verifiedSucursal !== 'GLOBAL'
-            ? verifiedSucursal
-            : 'ZULIA'),
+        sucursal: input.sucursal ?? resolveFinancialTargetSucursal(),
       });
       setTarifarioCostos((prev) => {
         const exists = prev.some((t) => t.id === saved.id);
@@ -2115,12 +2135,7 @@ export const AppProvider: React.FC<{
     }
 
     try {
-      const targetSucursal =
-        req.sucursal ??
-        activeSucursal ??
-        (verifiedSucursal && verifiedSucursal !== 'GLOBAL'
-          ? verifiedSucursal
-          : 'ZULIA');
+      const targetSucursal = req.sucursal ?? resolveFinancialTargetSucursal();
       const { requisicion, conciliacion } = await createRequisitionInSupabase({
         ...req,
         applicantName: req.applicantName || currentUser?.name || 'Trade Marketing',
@@ -2205,12 +2220,14 @@ export const AppProvider: React.FC<{
 
     try {
       let savedReceipt: FiscalReceipt;
+      const receiptBranch = activeCanonicalSucursal ?? undefined;
       if (file) {
         const uploaded = await uploadFiscalReceiptWithBinary({
           conciliacionId: activeConc.id,
           requisicionId: activeConc.requestId,
           receipt,
           file,
+          ...(receiptBranch ? { sucursal: receiptBranch } : {}),
         });
         savedReceipt = uploaded.receipt;
       } else {
@@ -2218,6 +2235,7 @@ export const AppProvider: React.FC<{
           conciliacionId: activeConc.id,
           requisicionId: activeConc.requestId,
           receipt,
+          ...(receiptBranch ? { sucursal: receiptBranch } : {}),
         });
       }
 

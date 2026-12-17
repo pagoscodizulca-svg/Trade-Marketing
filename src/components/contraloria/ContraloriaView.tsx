@@ -67,7 +67,10 @@ export const ContraloriaView: React.FC = () => {
     (app as unknown as { activeSucursal?: OperativeSucursal | null }).activeSucursal ??
     verifiedSucursal ??
     'GLOBAL';
-  const activeRegionLabel = SUCURSAL_LABELS[effectiveSucursal] ?? String(effectiveSucursal);
+  const activeRegionLabel =
+    app.activeSucursalLabel ||
+    SUCURSAL_LABELS[effectiveSucursal] ||
+    String(effectiveSucursal);
 
   const [activeSubTab, setActiveSubTab] =
     useState<ContraloriaSubTab>('bandeja_entrada');

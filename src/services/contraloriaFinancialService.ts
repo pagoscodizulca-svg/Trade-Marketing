@@ -25,10 +25,47 @@ import {
 } from './supabaseClient';
 import { OPERATIVE_SUCURSALES } from './userManagementService';
 import { getOfficialCaracasTodayYmd } from '../utils/serverCaracasClock';
+import { normalizeCanonicalSucursal } from '../utils/regionalSyncClassifier';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const YMD_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const YM_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export const FINANCIAL_SUCURSALES_ACEPTADAS = [
+  'OCCIDENTE',
+  ...OPERATIVE_SUCURSALES,
+] as const;
+
+export const CONTRALORIA_CAMPANAS_COLUMNS =
+  'id, codigo, nombre, marca, fecha_inicio, fecha_fin, estado, responsable_uid, observaciones, sucursal, created_at, updated_at';
+
+export const CONTRALORIA_PRESUPUESTOS_COLUMNS =
+  'id, campana_id, periodo_ym, categoria, monto_asignado_usd, monto_comprometido_usd, monto_ejecutado_usd, activo, observaciones, sucursal, created_at, updated_at';
+
+export const CONTRALORIA_TARIFARIO_COLUMNS =
+  'id, line_id, etiqueta, marca, unidad_medida, costo_unitario_usd, precio_referencia_usd, vigente_desde, vigente_hasta, activo, sucursal, created_at, updated_at';
+
+export const CONTRALORIA_REQUISICIONES_COLUMNS =
+  'id, codigo_correlativo, solicitud_origen_id, campana_id, presupuesto_id, fecha_solicitud, fecha_iso, departamento_destino, proposito_campana, departamento_solicitante, solicitante_nombre, destinatario_facturacion, destino_despacho, observaciones, categoria_presupuesto, tope_presupuesto_usd, estado, items, total_unidades, costo_estimado_usd, aprobador_comercial, auditor_financiero, aprobador_final, motivo_rechazo, paz_y_salvo_id, sucursal, created_at, updated_at';
+
+export const CONTRALORIA_CONCILIACIONES_COLUMNS =
+  'id, requisicion_id, codigo_correlativo, producto_principal, unidades_entregadas, unidades_degustadas, unidades_devueltas, discrepancia_unidades, estado_discrepancia, acta_devolucion_almacen, fondo_asignado_usd, total_gastos_reportados_usd, saldo_favor_usd, notas_auditoria, cerrada, cerrada_en, sucursal, updated_at';
+
+export const CONTRALORIA_FACTURAS_COLUMNS =
+  'id, conciliacion_id, requisicion_id, numero_factura, rif_proveedor, razon_social_proveedor, concepto, subtotal_usd, impuesto_usd, total_usd, storage_path, mime_type, tamano_bytes, archivo_sha256_hex, validada_contraloria, notas_validacion, sucursal, created_at';
+
+// Excluye `payload_canonico` JSONB pesado en la carga masiva; la verificación SHA-256 ocurre en BD vía RPC
+export const CONTRALORIA_CERTIFICADOS_COLUMNS =
+  'id, codigo_certificado, requisicion_id, conciliacion_id, codigo_correlativo, sha256_hash, emitido_por_uid, emitido_por_nombre, emitido_por_rol, emitido_en, notas_cierre, sucursal';
+
+export function resolveContraloriaSucursalFilterValues(
+  rawSucursal?: string | null
+): string[] | null {
+  const canonical = normalizeCanonicalSucursal(rawSucursal);
+  if (canonical === 'OCCIDENTE') return ['OCCIDENTE', 'ZULIA'];
+  if (canonical === 'CENTRO') return ['CENTRO', 'VALENCIA', 'CAPITAL'];
+  return null;
+}
 
 export const CampanaTradeSchema = z.object({
   id: z.string().regex(UUID_REGEX).optional(),
@@ -44,7 +81,7 @@ export const CampanaTradeSchema = z.object({
   fecha_fin: z.string().regex(YMD_REGEX, 'fecha_fin debe tener formato YYYY-MM-DD.'),
   estado: z.enum(['PLANIFICADA', 'ACTIVA', 'CERRADA', 'CANCELADA']).optional().default('ACTIVA'),
   observaciones: z.string().trim().max(500).optional().default(''),
-  sucursal: z.enum(OPERATIVE_SUCURSALES).nullable().optional(),
+  sucursal: z.enum(FINANCIAL_SUCURSALES_ACEPTADAS).nullable().optional(),
 });
 
 export const PresupuestoTradeSchema = z.object({
@@ -57,7 +94,7 @@ export const PresupuestoTradeSchema = z.object({
   monto_ejecutado_usd: z.coerce.number().finite().min(0).optional().default(0),
   observaciones: z.string().trim().max(500).optional().default(''),
   activo: z.boolean().optional().default(true),
-  sucursal: z.enum(OPERATIVE_SUCURSALES).nullable().optional(),
+  sucursal: z.enum(FINANCIAL_SUCURSALES_ACEPTADAS).nullable().optional(),
 });
 
 export const TarifarioCostoTradeSchema = z.object({
@@ -76,7 +113,7 @@ export const TarifarioCostoTradeSchema = z.object({
   vigente_desde: z.string().regex(YMD_REGEX).optional(),
   vigente_hasta: z.string().regex(YMD_REGEX).nullable().optional(),
   activo: z.boolean().optional().default(true),
-  sucursal: z.enum(OPERATIVE_SUCURSALES).nullable().optional(),
+  sucursal: z.enum(FINANCIAL_SUCURSALES_ACEPTADAS).nullable().optional(),
 });
 
 export function isRealUuid(val: unknown): val is string {
@@ -249,16 +286,23 @@ function resolveClient(override?: SupabaseClient): SupabaseClient {
 // =============================================================================
 
 export async function fetchTarifarioCostosTrade(
-  clientOverride?: SupabaseClient
+  clientOverride?: SupabaseClient,
+  options?: { sucursal?: string | null }
 ): Promise<TarifarioCostoTrade[]> {
   const client = resolveClient(clientOverride);
-  const { data, error } = await client
+  const branchFilter = resolveContraloriaSucursalFilterValues(options?.sucursal);
+  let query = client
     .from('tarifario_costos_trade')
-    .select('*')
+    .select(CONTRALORIA_TARIFARIO_COLUMNS)
     .eq('activo', true)
-    .order('vigente_desde', { ascending: false });
+    .order('vigente_desde', { ascending: false })
+    .limit(300);
+  if (branchFilter) {
+    query = query.in('sucursal', branchFilter);
+  }
+  const { data, error } = await query;
   if (error) throw new Error(`Error consultando tarifario de costos: ${error.message}`);
-  return ((data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+  return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((r) => ({
     ...(r as unknown as TarifarioCostoTrade),
     costo_unitario_usd: Number(r.costo_unitario_usd || 0),
     precio_referencia_usd: Number(r.precio_referencia_usd || 0),
@@ -300,13 +344,20 @@ export async function upsertTarifarioCostoTrade(
 }
 
 export async function fetchCampanasTrade(
-  clientOverride?: SupabaseClient
+  clientOverride?: SupabaseClient,
+  options?: { sucursal?: string | null }
 ): Promise<CampanaTrade[]> {
   const client = resolveClient(clientOverride);
-  const { data, error } = await client
+  const branchFilter = resolveContraloriaSucursalFilterValues(options?.sucursal);
+  let query = client
     .from('campanas_trade')
-    .select('*')
-    .order('fecha_inicio', { ascending: false });
+    .select(CONTRALORIA_CAMPANAS_COLUMNS)
+    .order('fecha_inicio', { ascending: false })
+    .limit(300);
+  if (branchFilter) {
+    query = query.in('sucursal', branchFilter);
+  }
+  const { data, error } = await query;
   if (error) throw new Error(`Error consultando campañas: ${error.message}`);
   return (data ?? []) as unknown as CampanaTrade[];
 }
@@ -342,15 +393,22 @@ export async function upsertCampanaTrade(
 }
 
 export async function fetchPresupuestosTrade(
-  clientOverride?: SupabaseClient
+  clientOverride?: SupabaseClient,
+  options?: { sucursal?: string | null }
 ): Promise<PresupuestoTrade[]> {
   const client = resolveClient(clientOverride);
-  const { data, error } = await client
+  const branchFilter = resolveContraloriaSucursalFilterValues(options?.sucursal);
+  let query = client
     .from('presupuestos_trade')
-    .select('*')
-    .order('periodo_ym', { ascending: false });
+    .select(CONTRALORIA_PRESUPUESTOS_COLUMNS)
+    .order('periodo_ym', { ascending: false })
+    .limit(300);
+  if (branchFilter) {
+    query = query.in('sucursal', branchFilter);
+  }
+  const { data, error } = await query;
   if (error) throw new Error(`Error consultando presupuestos: ${error.message}`);
-  return ((data ?? []) as Array<Record<string, unknown>>).map((r) => ({
+  return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((r) => ({
     ...(r as unknown as PresupuestoTrade),
     monto_asignado_usd: Number(r.monto_asignado_usd || 0),
     monto_comprometido_usd: Number(r.monto_comprometido_usd || 0),
@@ -406,29 +464,60 @@ export interface ContraloriaFinancialBundle {
 }
 
 export async function fetchContraloriaFinancialBundle(
-  clientOverride?: SupabaseClient
+  clientOverride?: SupabaseClient,
+  options?: { sucursal?: string | null }
 ): Promise<ContraloriaFinancialBundle> {
   const client = resolveClient(clientOverride);
+  const branchFilter = resolveContraloriaSucursalFilterValues(options?.sucursal);
+
+  let reqQuery = client
+    .from('contraloria_requisiciones')
+    .select(CONTRALORIA_REQUISICIONES_COLUMNS)
+    .order('created_at', { ascending: false })
+    .limit(300);
+  let concQuery = client
+    .from('contraloria_conciliaciones')
+    .select(CONTRALORIA_CONCILIACIONES_COLUMNS)
+    .order('updated_at', { ascending: false })
+    .limit(300);
+  let factQuery = client
+    .from('contraloria_facturas')
+    .select(CONTRALORIA_FACTURAS_COLUMNS)
+    .order('created_at', { ascending: false })
+    .limit(500);
+  let certQuery = client
+    .from('certificados_paz_y_salvo')
+    .select(CONTRALORIA_CERTIFICADOS_COLUMNS)
+    .order('emitido_en', { ascending: false })
+    .limit(300);
+
+  if (branchFilter) {
+    reqQuery = reqQuery.in('sucursal', branchFilter);
+    concQuery = concQuery.in('sucursal', branchFilter);
+    factQuery = factQuery.in('sucursal', branchFilter);
+    certQuery = certQuery.in('sucursal', branchFilter);
+  }
+
   const [reqRes, concRes, factRes, certRes, campanas, presupuestos, tarifario] = await Promise.all([
-    client.from('contraloria_requisiciones').select('*').order('created_at', { ascending: false }).limit(300),
-    client.from('contraloria_conciliaciones').select('*').order('updated_at', { ascending: false }).limit(300),
-    client.from('contraloria_facturas').select('*').order('created_at', { ascending: false }).limit(500),
-    client.from('certificados_paz_y_salvo').select('*').order('emitido_en', { ascending: false }).limit(300),
-    fetchCampanasTrade(client).catch(() => []),
-    fetchPresupuestosTrade(client).catch(() => []),
-    fetchTarifarioCostosTrade(client).catch(() => []),
+    reqQuery,
+    concQuery,
+    factQuery,
+    certQuery,
+    fetchCampanasTrade(client, options).catch(() => []),
+    fetchPresupuestosTrade(client, options).catch(() => []),
+    fetchTarifarioCostosTrade(client, options).catch(() => []),
   ]);
 
   if (reqRes.error) {
     throw new Error(`Error cargando contraloria_requisiciones: ${reqRes.error.message}`);
   }
 
-  const requisiciones = ((reqRes.data ?? []) as Array<Record<string, unknown>>).map(
+  const requisiciones = ((reqRes.data ?? []) as unknown as Array<Record<string, unknown>>).map(
     mapDbRequisicionToControllerRequest
   );
 
   const certificadosByReqId: Record<string, CertificadoPazYSalvo> = {};
-  for (const row of (certRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of (certRes.data ?? []) as unknown as Array<Record<string, unknown>>) {
     const cert: CertificadoPazYSalvo = {
       ...(row as unknown as CertificadoPazYSalvo),
       sha256_hash: resolvePazYSalvoSha256(row),
@@ -437,7 +526,7 @@ export async function fetchContraloriaFinancialBundle(
   }
 
   const receiptsByConcId = new Map<string, FiscalReceipt[]>();
-  for (const row of (factRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of (factRes.data ?? []) as unknown as Array<Record<string, unknown>>) {
     const cid = String(row.conciliacion_id || '');
     if (!cid) continue;
     const list = receiptsByConcId.get(cid) || [];
@@ -446,7 +535,7 @@ export async function fetchContraloriaFinancialBundle(
   }
 
   const conciliacionesByReqId: Record<string, InventoryReconciliation> = {};
-  for (const row of (concRes.data ?? []) as Array<Record<string, unknown>>) {
+  for (const row of (concRes.data ?? []) as unknown as Array<Record<string, unknown>>) {
     const reqId = String(row.requisicion_id || '');
     const concId = String(row.id || '');
     if (!reqId) continue;
@@ -581,6 +670,7 @@ export async function createFiscalReceiptMetadataInSupabase(
     conciliacionId: string;
     requisicionId: string;
     receipt: Omit<FiscalReceipt, 'id' | 'isValidatedByContraloria'>;
+    sucursal?: SucursalFinanciera | null;
   },
   clientOverride?: SupabaseClient
 ): Promise<FiscalReceipt> {
@@ -598,6 +688,7 @@ export async function createFiscalReceiptMetadataInSupabase(
       impuesto_usd: params.receipt.taxAmountUsd,
       total_usd: params.receipt.totalUsd,
       validada_contraloria: false,
+      ...(params.sucursal ? { sucursal: params.sucursal } : {}),
     })
     .select('*')
     .single();

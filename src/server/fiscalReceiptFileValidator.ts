@@ -182,7 +182,7 @@ export function verifyFiscalDocumentMagicBytes(
  * `facturas/{ZULIA|VALENCIA|CENTRO|ORIENTE|CAPITAL}/{requisicion_uuid}/{uuid}.{pdf|jpg|png|webp}`
  */
 export function buildDeterministicInvoiceStoragePath(params: {
-  sucursal: OperativeSucursal;
+  sucursal: OperativeSucursal | 'OCCIDENTE';
   requisicionId: string;
   extension: AllowedFiscalDocumentExtension;
   fileUuid?: string;
@@ -191,7 +191,8 @@ export function buildDeterministicInvoiceStoragePath(params: {
   const cleanReqId = String(params.requisicionId || '').trim().toLowerCase();
   const cleanUuid = String(params.fileUuid || crypto.randomUUID()).trim().toLowerCase();
 
-  if (!(OPERATIVE_SUCURSALES as readonly string[]).includes(cleanBranch)) {
+  const allowedBranches = new Set<string>([...OPERATIVE_SUCURSALES, 'OCCIDENTE']);
+  if (!allowedBranches.has(cleanBranch)) {
     throw new FiscalDocumentSecurityError(
       400,
       'INVALID_PATH_COMPONENTS',

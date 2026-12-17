@@ -9,12 +9,17 @@ import {
   SUPABASE_ANON_KEY,
   SUPABASE_REST_URL,
   assertSupabaseConfigured,
+  getActiveClientSucursalHeader,
   getCachedAccessToken,
 } from './supabaseClient';
+import { normalizeCanonicalSucursal } from '../utils/regionalSyncClassifier';
 
 export const SOLICITUD_SURVEY_TYPE = 'SolicitudContraloria';
 export const SOLICITUD_CONTRALORIA_LOCAL_EVENT = 'codizulca:solicitud-contraloria-event';
 export const SOLICITUD_CONTRALORIA_BROADCAST_CHANNEL = 'codizulca_solicitudes_contraloria_v1';
+
+export const SOLICITUDES_CONTRALORIA_COLUMNS =
+  'id,codigo_correlativo,fecha_solicitud,fecha_iso,dirigido_a,para_ser_utilizado,items,total_unidades,observacion,solicitado_por,firma_digital_texto,firma_digital_imagen,departamento_solicitante,estado,nota_contraloria,resuelto_por,resuelto_at,leido_contraloria,sucursal,created_at,updated_at';
 
 // El correlativo corporativo arranca en MP-07-0072 cuando no existen solicitudes previas
 const BASE_INITIAL_SEQUENCE = 71;
@@ -42,6 +47,7 @@ interface RawDedicatedSolicitudRow {
   resuelto_por?: string | null;
   resuelto_at?: string | null;
   leido_contraloria?: boolean | null;
+  sucursal?: string | null;
   created_at: string;
   updated_at?: string | null;
 }
@@ -55,15 +61,18 @@ interface RawSurveyEnvelopeRow {
   product?: string | null;
   comments?: string | Record<string, unknown> | null;
   creatorId?: string | null;
+  sucursal?: string | null;
   created_at?: string | null;
 }
 
 const supabaseHeaders = (extra?: Record<string, string>): Record<string, string> => {
   const activeJwt = getCachedAccessToken();
+  const activeSucursal = getActiveClientSucursalHeader();
   return {
     apikey: SUPABASE_ANON_KEY,
     Authorization: `Bearer ${activeJwt || SUPABASE_ANON_KEY}`,
     'Content-Type': 'application/json',
+    ...(activeSucursal ? { 'x-sucursal-activa': activeSucursal } : {}),
     ...extra,
   };
 };
@@ -342,6 +351,7 @@ export function parseDedicatedSolicitudRow(
     resueltoPor: row.resuelto_por ? String(row.resuelto_por) : undefined,
     resueltoAt: row.resuelto_at ? String(row.resuelto_at) : undefined,
     leidoContraloria: Boolean(row.leido_contraloria),
+    sucursal: row.sucursal ? String(row.sucursal).trim().toUpperCase() : null,
     createdAt: row.created_at || new Date().toISOString(),
     updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
   };
@@ -398,6 +408,9 @@ export function parseSurveyEnvelopeSolicitudRow(
     resueltoPor: env.resueltoPor ? String(env.resueltoPor) : undefined,
     resueltoAt: env.resueltoAt ? String(env.resueltoAt) : undefined,
     leidoContraloria: Boolean(env.leidoContraloria),
+    sucursal:
+      (env.sucursal ? String(env.sucursal).trim().toUpperCase() : null) ||
+      (row.sucursal ? String(row.sucursal).trim().toUpperCase() : null),
     createdAt: String(env.createdAt || row.created_at || new Date().toISOString()),
     updatedAt: String(env.updatedAt || env.createdAt || row.created_at || new Date().toISOString()),
   };
@@ -432,6 +445,7 @@ function buildSurveyEnvelopePayload(solicitud: SolicitudProductoContraloria) {
       resueltoPor: solicitud.resueltoPor || '',
       resueltoAt: solicitud.resueltoAt || null,
       leidoContraloria: Boolean(solicitud.leidoContraloria),
+      ...(solicitud.sucursal ? { sucursal: solicitud.sucursal } : {}),
       createdAt: solicitud.createdAt,
       updatedAt: solicitud.updatedAt || solicitud.createdAt,
     }),
@@ -524,19 +538,43 @@ function sortAndDeduplicateSolicitudes(
   });
 }
 
-export async function fetchSolicitudesContraloriaFromSupabase(): Promise<
-  SolicitudProductoContraloria[]
-> {
-  const collected: SolicitudProductoContraloria[] = [];
+function buildSucursalFilterQuerySegment(rawSucursal?: string | null): string {
+  const canonical = normalizeCanonicalSucursal(rawSucursal);
+  if (canonical === 'OCCIDENTE') return '&sucursal=in.(OCCIDENTE,ZULIA)';
+  if (canonical === 'CENTRO') return '&sucursal=in.(CENTRO,VALENCIA,CAPITAL)';
+  return '';
+}
 
-  if (detectedBackendMode !== 'surveys_envelope') {
-    const dedicatedRes = await fetchWithRetry(
-      `${SUPABASE_REST_URL}/solicitudes_contraloria?select=*&order=created_at.desc&limit=500`,
+export async function fetchSolicitudesContraloriaFromSupabase(options?: {
+  sucursal?: string | null;
+}): Promise<SolicitudProductoContraloria[]> {
+  const collected: SolicitudProductoContraloria[] = [];
+  const targetCanonical = normalizeCanonicalSucursal(options?.sucursal);
+  const sucursalQueryParam = buildSucursalFilterQuerySegment(targetCanonical);
+
+  const fetchDedicated = async (): Promise<void> => {
+    if (detectedBackendMode === 'surveys_envelope') return;
+
+    let dedicatedRes = await fetchWithRetry(
+      `${SUPABASE_REST_URL}/solicitudes_contraloria?select=${SOLICITUDES_CONTRALORIA_COLUMNS}${sucursalQueryParam}&order=created_at.desc&limit=500`,
       {
         method: 'GET',
         headers: supabaseHeaders(),
       }
     );
+
+    if (!dedicatedRes.ok && dedicatedRes.status === 400) {
+      const errHint = await dedicatedRes.clone().text().catch(() => '');
+      if (/column|42703/i.test(errHint)) {
+        dedicatedRes = await fetchWithRetry(
+          `${SUPABASE_REST_URL}/solicitudes_contraloria?select=*&order=created_at.desc&limit=500`,
+          {
+            method: 'GET',
+            headers: supabaseHeaders(),
+          }
+        );
+      }
+    }
 
     if (dedicatedRes.ok) {
       detectedBackendMode = 'dedicated_table';
@@ -555,33 +593,45 @@ export async function fetchSolicitudesContraloriaFromSupabase(): Promise<
         );
       }
     }
-  }
+  };
 
-  // Consultar también registros almacenados en `public.surveys` con `type = 'SolicitudContraloria'`
-  // para garantizar continuidad total si hubo registros previos a la migración SQL dedicada.
-  const surveysRes = await fetchWithRetry(
-    `${SUPABASE_REST_URL}/surveys?type=eq.${encodeURIComponent(
-      SOLICITUD_SURVEY_TYPE
-    )}&select=id,type,date,store,promoter,product,comments,creatorId,created_at&order=created_at.desc&limit=500`,
-    {
-      method: 'GET',
-      headers: supabaseHeaders(),
+  const fetchSurveyEnvelopes = async (): Promise<void> => {
+    // Consultar en paralelo registros almacenados en `public.surveys` con `type = 'SolicitudContraloria'`
+    // para garantizar continuidad total si hubo registros previos a la migración SQL dedicada.
+    const surveysRes = await fetchWithRetry(
+      `${SUPABASE_REST_URL}/surveys?type=eq.${encodeURIComponent(
+        SOLICITUD_SURVEY_TYPE
+      )}&select=id,type,date,store,promoter,product,comments,creatorId,created_at${sucursalQueryParam}&order=created_at.desc&limit=500`,
+      {
+        method: 'GET',
+        headers: supabaseHeaders(),
+      }
+    );
+
+    if (surveysRes.ok) {
+      const rows = (await surveysRes.json()) as RawSurveyEnvelopeRow[];
+      rows.forEach((r) => {
+        const parsed = parseSurveyEnvelopeSolicitudRow(r);
+        if (parsed) collected.push(parsed);
+      });
+    } else if (detectedBackendMode === 'surveys_envelope') {
+      const errText = await surveysRes.text().catch(() => '');
+      throw new Error(`Error consultando solicitudes en Supabase (${surveysRes.status}): ${errText}`);
     }
-  );
+  };
 
-  if (surveysRes.ok) {
-    const rows = (await surveysRes.json()) as RawSurveyEnvelopeRow[];
-    rows.forEach((r) => {
-      const parsed = parseSurveyEnvelopeSolicitudRow(r);
-      if (parsed) collected.push(parsed);
-    });
-  } else if (detectedBackendMode === 'surveys_envelope') {
-    const errText = await surveysRes.text().catch(() => '');
-    throw new Error(`Error consultando solicitudes en Supabase (${surveysRes.status}): ${errText}`);
-  }
+  await Promise.all([fetchDedicated(), fetchSurveyEnvelopes()]);
 
   const normalized = sortAndDeduplicateSolicitudes(collected);
-  return normalized;
+  if (!targetCanonical) {
+    return normalized;
+  }
+
+  return normalized.filter((item) => {
+    const itemCanonical = normalizeCanonicalSucursal(item.sucursal);
+    if (!itemCanonical) return true;
+    return itemCanonical === targetCanonical;
+  });
 }
 
 export async function createSolicitudContraloriaInSupabase(
@@ -612,6 +662,11 @@ export async function createSolicitudContraloriaInSupabase(
     .trim()
     .toUpperCase();
 
+  const normalizedSucursal =
+    normalizeCanonicalSucursal(input.sucursal) ??
+    normalizeCanonicalSucursal(getActiveClientSucursalHeader()) ??
+    null;
+
   // 1) Vía principal (Hito 4 / P-05): RPC atómica respaldada por secuencia PostgreSQL `seq_mp07_correlativo`
   if (detectedBackendMode !== 'surveys_envelope') {
     const rpcRes = await fetchWithRetry(`${SUPABASE_REST_URL}/rpc/rpc_crear_solicitud_contraloria`, {
@@ -630,6 +685,7 @@ export async function createSolicitudContraloriaInSupabase(
           firma_digital_texto: firmaDigitalTexto || null,
           firma_digital_imagen: input.firmaDigitalImagen || null,
           departamento_solicitante: departamentoSolicitante,
+          ...(normalizedSucursal ? { sucursal: normalizedSucursal } : {}),
         },
       }),
     });
@@ -695,6 +751,7 @@ export async function createSolicitudContraloriaInSupabase(
       departamentoSolicitante,
       estado: 'PENDIENTE_APROBACION',
       leidoContraloria: false,
+      ...(normalizedSucursal ? { sucursal: normalizedSucursal } : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -720,6 +777,7 @@ export async function createSolicitudContraloriaInSupabase(
       departamento_solicitante: newSolicitud.departamentoSolicitante,
       estado: 'PENDIENTE_APROBACION',
       leido_contraloria: false,
+      ...(normalizedSucursal ? { sucursal: normalizedSucursal } : {}),
       created_at: newSolicitud.createdAt,
     };
 

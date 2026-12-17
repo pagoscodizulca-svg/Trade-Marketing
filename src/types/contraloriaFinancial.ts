@@ -1,4 +1,10 @@
-export type SucursalFinanciera = 'ZULIA' | 'VALENCIA' | 'CENTRO' | 'ORIENTE' | 'CAPITAL';
+export type SucursalFinanciera =
+  | 'OCCIDENTE'
+  | 'CENTRO'
+  | 'ZULIA'
+  | 'VALENCIA'
+  | 'ORIENTE'
+  | 'CAPITAL';
 
 export interface CampanaTrade {
   id: string;

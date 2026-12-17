@@ -186,7 +186,7 @@ export interface ControllerRequest {
   campanaId?: string | null;
   presupuestoId?: string | null;
   solicitudOrigenId?: string | null;
-  sucursal?: 'ZULIA' | 'VALENCIA' | 'CENTRO' | 'ORIENTE' | 'CAPITAL' | null;
+  sucursal?: 'OCCIDENTE' | 'ZULIA' | 'VALENCIA' | 'CENTRO' | 'ORIENTE' | 'CAPITAL' | null;
 }
 
 export interface FiscalReceipt {
@@ -573,6 +573,7 @@ export interface SolicitudProductoContraloria {
   resueltoPor?: string;
   resueltoAt?: string;
   leidoContraloria?: boolean;
+  sucursal?: string | null;
   createdAt: string;
   updatedAt?: string;
 }
@@ -589,4 +590,5 @@ export interface CreateSolicitudContraloriaInput {
   firmaDigitalTexto?: string;
   firmaDigitalImagen?: string;
   departamentoSolicitante?: string;
+  sucursal?: string | null;
 }

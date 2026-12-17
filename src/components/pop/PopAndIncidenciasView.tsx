@@ -41,7 +41,7 @@ const inputCls = 'w-full px-3 py-2 rounded-xl bg-black border border-zinc-700 te
 
 /** Material POP e Incidencias en PDV. `contraloria` opera en solo lectura. */
 export const PopAndIncidenciasView: React.FC = () => {
-  const { verifiedIamRole } = useApp();
+  const { verifiedIamRole, activeCanonicalSucursal } = useApp();
   const readOnly = verifiedIamRole === 'contraloria';
   const [tab, setTab] = useState<SubTab>('pop');
   const [bundle, setBundle] = useState<PopIncidenciasBundle>(EMPTY);
@@ -71,16 +71,20 @@ export const PopAndIncidenciasView: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const b = await fetchPopIncidenciasBundle();
+      const b = await fetchPopIncidenciasBundle(undefined, {
+        sucursal: activeCanonicalSucursal,
+      });
       setBundle(b);
-      const withPhoto = b.incidenciasPdv.filter((i) => i.fotoStoragePath).map((i) => i.id);
+      const withPhoto = Array.from(
+        new Set(b.incidenciasPdv.filter((i) => i.fotoStoragePath).map((i) => i.id))
+      );
       setSignedUrls(withPhoto.length ? await fetchIncidenciasSignedUrls(withPhoto) : {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error cargando datos.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeCanonicalSucursal]);
 
   useEffect(() => {
     void load();
