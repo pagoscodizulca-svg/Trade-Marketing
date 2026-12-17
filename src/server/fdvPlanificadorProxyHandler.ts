@@ -19,13 +19,18 @@ import type { AuthenticatedServerUser } from './supabaseAdminAuth';
  * Puente BFF autenticado (server-to-server) entre Trade Marketing y el backend
  * de la App de Vendedores (`https://dashboard-fdv-planificador.onrender.com/api/degustaciones`).
  *
- * - Mantiene cualquier token de servicio (`FDV_PLANIFICADOR_API_TOKEN`) exclusivamente en el servidor
- *   (Zero secrets en frontend).
- * - Evita errores 401/CORS en el navegador cuando el backend FDV exige Bearer JWT.
- * - Aplica aislamiento estricto multisede (`OCCIDENTE` vs `CENTRO`) validado contra la sesión.
+ * Protocolo exacto verificado contra `dashboard-fdv-planificador/server.ts` (`isAuthorizedTradeBridgeRequest`):
+ * - Jamás envía `Authorization: Bearer ...` al puente FDV (FDV reserva `Authorization` para sesiones JWT de vendedores
+ *   y desactiva el Trade Bridge si detecta cabecera `Authorization`).
+ * - Envía `Origin: <PUBLIC_APP_ORIGIN>` (`https://trade-marketing-qi6j.onrender.com`), autorizado oficialmente
+ *   en `TRADE_MARKETING_BRIDGE_ORIGINS` del servidor FDV.
+ * - Si existe `FDV_PLANIFICADOR_API_TOKEN` (o `SYNC_SECRET_TOKEN` / `TRADE_MARKETING_API_KEY`) en el servidor,
+ *   adjunta además `X-Sync-Token` y `X-Trade-Sync-Key` (exclusivamente en servidor, cero secretos en frontend).
+ * - Aplica aislamiento estricto multisede (`OCCIDENTE` vs `CENTRO`) validado contra la sesión del usuario.
  */
 
 const SAFE_FDV_ID_REGEX = /^[a-zA-Z0-9._:-]{3,140}$/;
+const DEFAULT_TRADE_PUBLIC_ORIGIN = 'https://trade-marketing-qi6j.onrender.com';
 
 export const SyncFdvPlanificadorDecisionSchema = z.object({
   estado: z.enum(['APROBADA', 'RECHAZADA', 'REALIZADA', 'SOLICITADA', 'CANCELADA']),
@@ -36,7 +41,10 @@ export const SyncFdvPlanificadorDecisionSchema = z.object({
 
 export interface FdvPlanificadorProxyConfig {
   endpointUrl: string;
+  /** Token secreto compartido opcional (`SYNC_SECRET_TOKEN` / `TRADE_MARKETING_API_KEY` en FDV) */
   apiToken: string;
+  /** Origen oficial de Trade Marketing autorizado en `TRADE_MARKETING_BRIDGE_ORIGINS` de FDV */
+  bridgeOrigin: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
@@ -48,13 +56,48 @@ export function resolveFdvPlanificadorProxyConfigFromEnv(
     env.FDV_PLANIFICADOR_API_URL || env.VITE_FDV_PLANIFICADOR_API_URL || DEFAULT_FDV_RENDER_API_URL
   );
   const apiToken = String(
-    env.FDV_PLANIFICADOR_API_TOKEN || env.FDV_PLANIFICADOR_BEARER_TOKEN || ''
+    env.FDV_PLANIFICADOR_API_TOKEN ||
+      env.FDV_PLANIFICADOR_SYNC_TOKEN ||
+      env.FDV_PLANIFICADOR_BEARER_TOKEN ||
+      ''
   ).trim();
+  const rawOrigin = String(env.PUBLIC_APP_ORIGIN || DEFAULT_TRADE_PUBLIC_ORIGIN).trim();
+  let bridgeOrigin = DEFAULT_TRADE_PUBLIC_ORIGIN;
+  try {
+    const u = new URL(rawOrigin);
+    if (u.protocol === 'https:') {
+      bridgeOrigin = u.origin;
+    }
+  } catch {
+    bridgeOrigin = DEFAULT_TRADE_PUBLIC_ORIGIN;
+  }
 
   return {
     endpointUrl: configuredEndpoint || DEFAULT_FDV_RENDER_API_URL,
     apiToken,
-    timeoutMs: 12_000,
+    bridgeOrigin,
+    timeoutMs: 14_000,
+  };
+}
+
+function buildUpstreamBridgeHeaders(
+  config: FdvPlanificadorProxyConfig,
+  branch: CanonicalSucursal,
+  extra?: Record<string, string>
+): Record<string, string> {
+  // IMPORTANTE: Nunca incluir `Authorization` aquí; `dashboard-fdv-planificador`
+  // exige `!req.headers.authorization` para activar `isAuthorizedTradeBridgeRequest`.
+  return {
+    Accept: 'application/json',
+    Origin: config.bridgeOrigin || DEFAULT_TRADE_PUBLIC_ORIGIN,
+    'X-Active-Sucursal': branch,
+    ...(config.apiToken
+      ? {
+          'X-Sync-Token': config.apiToken,
+          'X-Trade-Sync-Key': config.apiToken,
+        }
+      : {}),
+    ...extra,
   };
 }
 
@@ -114,7 +157,7 @@ async function fetchBranchDegustacionesFromFdv(
   branch: CanonicalSucursal
 ): Promise<{ ok: boolean; status: number; rows: RawSupabaseSurvey[] }> {
   const fetcher = config.fetchImpl ?? fetch;
-  const timeoutMs = Math.max(1500, Math.min(25_000, config.timeoutMs ?? 12_000));
+  const timeoutMs = Math.max(1500, Math.min(25_000, config.timeoutMs ?? 14_000));
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -122,12 +165,7 @@ async function fetchBranchDegustacionesFromFdv(
     const url = `${config.endpointUrl}?sucursal=${encodeURIComponent(branch)}`;
     const res = await fetcher(url, {
       method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Authorization: `Bearer ${config.apiToken}`,
-        'X-Active-Sucursal': branch,
-        'Cache-Control': 'no-cache',
-      },
+      headers: buildUpstreamBridgeHeaders(config, branch, { 'Cache-Control': 'no-cache' }),
       signal: controller.signal,
     });
 
@@ -166,6 +204,7 @@ export function createFdvPlanificadorProxyHandlers(
     return {
       endpointUrl: configOverride?.endpointUrl ?? envCfg.endpointUrl,
       apiToken: configOverride?.apiToken !== undefined ? configOverride.apiToken : envCfg.apiToken,
+      bridgeOrigin: configOverride?.bridgeOrigin ?? envCfg.bridgeOrigin,
       timeoutMs: configOverride?.timeoutMs ?? envCfg.timeoutMs,
       fetchImpl: configOverride?.fetchImpl,
     };
@@ -195,18 +234,6 @@ export function createFdvPlanificadorProxyHandlers(
       const cfg = getConfig();
       res.setHeader('Cache-Control', 'no-store');
 
-      if (!cfg.apiToken) {
-        res.status(200).json({
-          ok: true,
-          configured: false,
-          source: 'fdv_planificador_proxy',
-          branches: branchResolution.branches,
-          total: 0,
-          data: [],
-        });
-        return;
-      }
-
       try {
         const results = await Promise.all(
           branchResolution.branches.map((branch) =>
@@ -229,10 +256,12 @@ export function createFdvPlanificadorProxyHandlers(
           }
         }
 
+        const anyUpstreamOk = results.some((r) => r.ok);
         const data = Array.from(dedupById.values());
         res.status(200).json({
-          ok: true,
+          ok: anyUpstreamOk,
           configured: true,
+          authMode: cfg.apiToken ? 'sync_token_and_origin' : 'bridge_origin',
           source: 'fdv_planificador_proxy',
           branches: branchResolution.branches,
           total: data.length,
@@ -305,19 +334,8 @@ export function createFdvPlanificadorProxyHandlers(
       const cfg = getConfig();
       res.setHeader('Cache-Control', 'no-store');
 
-      if (!cfg.apiToken) {
-        res.status(200).json({
-          ok: false,
-          configured: false,
-          skipped: true,
-          id: rawId,
-          sucursal: targetBranch,
-        });
-        return;
-      }
-
       const fetcher = cfg.fetchImpl ?? fetch;
-      const timeoutMs = Math.max(1500, Math.min(15_000, cfg.timeoutMs ?? 8_000));
+      const timeoutMs = Math.max(1500, Math.min(15_000, cfg.timeoutMs ?? 10_000));
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -326,12 +344,9 @@ export function createFdvPlanificadorProxyHandlers(
           `${cfg.endpointUrl}/${encodeURIComponent(rawId)}`,
           {
             method: 'PUT',
-            headers: {
+            headers: buildUpstreamBridgeHeaders(cfg, targetBranch, {
               'Content-Type': 'application/json',
-              Accept: 'application/json',
-              Authorization: `Bearer ${cfg.apiToken}`,
-              'X-Active-Sucursal': targetBranch,
-            },
+            }),
             body: JSON.stringify({
               estado: parsed.data.estado,
               sucursal: targetBranch,

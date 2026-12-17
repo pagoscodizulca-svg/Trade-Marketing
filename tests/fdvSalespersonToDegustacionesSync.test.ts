@@ -249,41 +249,37 @@ test('fetchFdvPlanificadorRenderDegustaciones acepta array directo y envelope { 
   assert.equal(capturedBranchHeader, 'CENTRO');
 });
 
-test('BFF Proxy /api/fdv/planificador-degustaciones: degrada limpio sin token, inyecta Bearer + X-Active-Sucursal y bloquea cruce de sede', async () => {
-  // 1) Sin token configurado: 200 { configured: false, data: [] } (cero 401 en cliente)
-  {
-    const handlers = createFdvPlanificadorProxyHandlers({ apiToken: '' });
-    const { res, state } = createMockRes();
-    await handlers.handleListPlanificadorDegustaciones(
-      { authUser: MARIA_CEN_ACTOR, query: {} } as unknown as Request,
-      res
-    );
-    assert.equal(state.statusCode, 200);
-    const body = state.body as { ok: boolean; configured: boolean; data: unknown[] };
-    assert.equal(body.ok, true);
-    assert.equal(body.configured, false);
-    assert.deepEqual(body.data, []);
-  }
+test('BFF Proxy /api/fdv/planificador-degustaciones: usa Origin oficial + X-Sync-Token (cero Authorization) y bloquea cruce de sede', async () => {
+  const calledUrls: Array<{
+    url: string;
+    method: string;
+    auth: string;
+    syncToken: string;
+    origin: string;
+    branch: string;
+  }> = [];
 
-  // 2) Con token configurado: consulta por sucursal con Bearer + X-Active-Sucursal y aísla sedes
-  const calledUrls: Array<{ url: string; auth: string; branch: string }> = [];
   const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const headers = (init?.headers || {}) as Record<string, string>;
     calledUrls.push({
       url,
-      auth: headers.Authorization || '',
+      method: String(init?.method || 'GET'),
+      auth: headers.Authorization || headers.authorization || '',
+      syncToken: headers['X-Sync-Token'] || '',
+      origin: headers.Origin || '',
       branch: headers['X-Active-Sucursal'] || '',
     });
 
     if (init?.method === 'PUT') {
-      return new Response(JSON.stringify({ success: true }), { status: 200 });
+      return new Response(JSON.stringify({ success: true, bridge: true }), { status: 200 });
     }
 
     const isCentro = url.includes('sucursal=CENTRO');
     return new Response(
       JSON.stringify({
         success: true,
+        bridge: true,
         data: [
           {
             id: isCentro ? 'deg-cen-77' : 'deg-occ-88',
@@ -301,9 +297,35 @@ test('BFF Proxy /api/fdv/planificador-degustaciones: degrada limpio sin token, i
     );
   }) as typeof fetch;
 
+  // 1) Sin token configurado: usa puente oficial por Origin (sin Authorization) y recibe datos reales
+  {
+    const handlersNoToken = createFdvPlanificadorProxyHandlers({
+      endpointUrl: 'https://dashboard-fdv-planificador.onrender.com/api/degustaciones',
+      apiToken: '',
+      bridgeOrigin: 'https://trade-marketing-qi6j.onrender.com',
+      fetchImpl: mockFetch,
+    });
+    const { res, state } = createMockRes();
+    await handlersNoToken.handleListPlanificadorDegustaciones(
+      { authUser: MARIA_CEN_ACTOR, query: {} } as unknown as Request,
+      res
+    );
+    assert.equal(state.statusCode, 200);
+    const body = state.body as { ok: boolean; authMode: string; total: number; data: RawSupabaseSurvey[] };
+    assert.equal(body.ok, true);
+    assert.equal(body.authMode, 'bridge_origin');
+    assert.equal(body.total, 1);
+    assert.equal(body.data[0]?.sucursal, 'CENTRO');
+    assert.equal(calledUrls[0]?.auth, '');
+    assert.equal(calledUrls[0]?.origin, 'https://trade-marketing-qi6j.onrender.com');
+    assert.equal(calledUrls[0]?.branch, 'CENTRO');
+  }
+
+  // 2) Con token configurado: inyecta X-Sync-Token + Origin (cero Authorization) y aísla sedes
   const handlers = createFdvPlanificadorProxyHandlers({
     endpointUrl: 'https://dashboard-fdv-planificador.onrender.com/api/degustaciones',
-    apiToken: 'test-server-only-jwt',
+    apiToken: 'test-server-only-sync-token',
+    bridgeOrigin: 'https://trade-marketing-qi6j.onrender.com',
     fetchImpl: mockFetch,
   });
 
@@ -318,8 +340,11 @@ test('BFF Proxy /api/fdv/planificador-degustaciones: degrada limpio sin token, i
     const body = state.body as { total: number; data: RawSupabaseSurvey[] };
     assert.equal(body.total, 1);
     assert.equal(body.data[0]?.sucursal, 'CENTRO');
-    assert.equal(calledUrls[0]?.auth, 'Bearer test-server-only-jwt');
-    assert.equal(calledUrls[0]?.branch, 'CENTRO');
+    const lastCall = calledUrls[calledUrls.length - 1];
+    assert.equal(lastCall?.auth, '');
+    assert.equal(lastCall?.syncToken, 'test-server-only-sync-token');
+    assert.equal(lastCall?.origin, 'https://trade-marketing-qi6j.onrender.com');
+    assert.equal(lastCall?.branch, 'CENTRO');
   }
 
   // Super Admin sin filtro consulta ambas sedes (OCCIDENTE + CENTRO)
@@ -352,7 +377,7 @@ test('BFF Proxy /api/fdv/planificador-degustaciones: degrada limpio sin token, i
     assert.equal(state.statusCode, 403);
   }
 
-  // María (CENTRO) sincroniza decisión en CENTRO -> 200 PUT con Bearer y X-Active-Sucursal: CENTRO
+  // María (CENTRO) sincroniza decisión en CENTRO -> 200 PUT con X-Sync-Token + Origin y cero Authorization
   {
     const { res, state } = createMockRes();
     await handlers.handleSyncPlanificadorDecision(
@@ -365,8 +390,11 @@ test('BFF Proxy /api/fdv/planificador-degustaciones: degrada limpio sin token, i
     );
     assert.equal(state.statusCode, 200);
     const lastPut = calledUrls[calledUrls.length - 1];
+    assert.equal(lastPut?.method, 'PUT');
+    assert.equal(lastPut?.auth, '');
     assert.equal(lastPut?.branch, 'CENTRO');
-    assert.equal(lastPut?.auth, 'Bearer test-server-only-jwt');
+    assert.equal(lastPut?.syncToken, 'test-server-only-sync-token');
+    assert.equal(lastPut?.origin, 'https://trade-marketing-qi6j.onrender.com');
   }
 });
 

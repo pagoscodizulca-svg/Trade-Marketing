@@ -1227,69 +1227,59 @@ export async function fetchFdvPlanificadorRenderDegustaciones(options?: {
   const fetcher = options?.fetchImpl ?? fetch;
 
   const runner = (async (): Promise<RawSupabaseSurvey[]> => {
-    // En navegador (sin `fetchImpl` inyectado de prueba), usar nuestro proxy BFF autenticado
-    // `/api/fdv/planificador-degustaciones` para evitar 401/CORS cross-origin contra Render FDV
-    // y reutilizar el token de servicio configurado solo en servidor (`FDV_PLANIFICADOR_API_TOKEN`).
+    // En navegador (sin `fetchImpl` inyectado de prueba), usar primero nuestro proxy BFF autenticado
+    // `/api/fdv/planificador-degustaciones` (server-to-server con Origin oficial + X-Sync-Token opcional).
+    // Si el proxy devolviera error transitorio, continúa hacia el puente directo HTTPS autorizado por Origin.
     if (!options?.fetchImpl && typeof window !== 'undefined' && typeof fetch === 'function') {
       const token = await getAuthenticatedSessionToken();
-      if (!token) return [];
-
-      const bffController = new AbortController();
-      const bffTimer = setTimeout(() => bffController.abort(), timeoutMs);
-      const onBffAbort = () => bffController.abort();
-      if (externalSignal) {
-        if (externalSignal.aborted) {
-          clearTimeout(bffTimer);
-          throw createAbortError();
-        }
-        externalSignal.addEventListener('abort', onBffAbort, { once: true });
-      }
-
-      try {
-        const bffRes = await fetch('/api/fdv/planificador-degustaciones', {
-          method: 'GET',
-          cache: 'no-store',
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${token}`,
-            ...(activeSucursal ? { 'x-sucursal-activa': activeSucursal } : {}),
-          },
-          signal: bffController.signal,
-        });
-        if (externalSignal?.aborted) {
-          throw createAbortError();
-        }
-        if (bffRes.ok) {
-          const payload = (await bffRes.json()) as {
-            ok?: boolean;
-            configured?: boolean;
-            data?: unknown[];
-          };
-          const rows = Array.isArray(payload?.data)
-            ? (payload.data as RawSupabaseSurvey[])
-            : [];
-          lastRenderCacheScope = scopeKey;
-          lastRenderCachedRows = rows;
-          lastRenderCacheAt = Date.now();
-          if (payload?.configured === false) {
-            renderAuthRejectedUntilMs = Date.now() + RENDER_AUTH_REJECT_BACKOFF_MS;
+      if (token) {
+        const bffController = new AbortController();
+        const bffTimer = setTimeout(() => bffController.abort(), timeoutMs);
+        const onBffAbort = () => bffController.abort();
+        if (externalSignal) {
+          if (externalSignal.aborted) {
+            clearTimeout(bffTimer);
+            throw createAbortError();
           }
-          return rows;
+          externalSignal.addEventListener('abort', onBffAbort, { once: true });
         }
-        if (bffRes.status === 401 || bffRes.status === 403) {
-          renderAuthRejectedUntilMs = Date.now() + RENDER_AUTH_REJECT_BACKOFF_MS;
-          return [];
+
+        try {
+          const bffRes = await fetch('/api/fdv/planificador-degustaciones', {
+            method: 'GET',
+            cache: 'no-store',
+            headers: {
+              Accept: 'application/json',
+              Authorization: `Bearer ${token}`,
+              ...(activeSucursal ? { 'x-sucursal-activa': activeSucursal } : {}),
+            },
+            signal: bffController.signal,
+          });
+          if (externalSignal?.aborted) {
+            throw createAbortError();
+          }
+          if (bffRes.ok) {
+            const payload = (await bffRes.json()) as {
+              ok?: boolean;
+              data?: unknown[];
+            };
+            if (payload?.ok === true && Array.isArray(payload.data)) {
+              const rows = payload.data as RawSupabaseSurvey[];
+              lastRenderCacheScope = scopeKey;
+              lastRenderCachedRows = rows;
+              lastRenderCacheAt = Date.now();
+              return rows;
+            }
+          }
+        } catch (err) {
+          if (externalSignal?.aborted) {
+            throw createAbortError();
+          }
+          void err;
+        } finally {
+          clearTimeout(bffTimer);
+          externalSignal?.removeEventListener('abort', onBffAbort);
         }
-        return lastRenderCacheScope === scopeKey ? lastRenderCachedRows : [];
-      } catch (err) {
-        if (externalSignal?.aborted) {
-          throw createAbortError();
-        }
-        void err;
-        return lastRenderCacheScope === scopeKey ? lastRenderCachedRows : [];
-      } finally {
-        clearTimeout(bffTimer);
-        externalSignal?.removeEventListener('abort', onBffAbort);
       }
     }
 
@@ -1424,12 +1414,14 @@ export async function syncDecisionToFdvPlanificadorRender(
             return true;
           }
         }
-        return false;
+        if (res.status === 403) {
+          return false;
+        }
       } finally {
         clearTimeout(bffTimer);
       }
     } catch {
-      return false;
+      // Fallback controlado al puente directo HTTPS autorizado por Origin
     }
   }
 
