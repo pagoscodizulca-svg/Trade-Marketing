@@ -282,6 +282,8 @@ function resolveCompactBrandBadge(
     normalized.includes('LECHE') ||
     normalized.includes('AZUCAR') ||
     normalized.includes('CARAOTA') ||
+    normalized.includes('LENTEJA') ||
+    normalized.includes('ARVEJA') ||
     normalized.includes('AVENA') ||
     normalized.includes('ACEITE')
   ) {

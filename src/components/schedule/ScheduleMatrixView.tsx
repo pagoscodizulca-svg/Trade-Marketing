@@ -609,7 +609,7 @@ export const ScheduleMatrixView: React.FC = () => {
   );
   const hiddenSelectedCount = selectedStoreIds.length - effectiveBatchStoreIds.length;
 
-  // Catálogo oficial vigente de productos (152 artículos sincronizados desde Supabase + respaldo oficial completo)
+  // Catálogo oficial vigente de productos (153 artículos sincronizados desde Supabase + respaldo oficial completo)
   const batchProductCatalog = useMemo(() => {
     const sourceList =
       (masterEntities?.productos?.length ?? 0) > 0
@@ -2999,7 +2999,7 @@ export const ScheduleMatrixView: React.FC = () => {
                       )}
                     </td>
 
-                    {/* INTERACTIVE COLUMN 1: Llenado - Selector Inteligente de Producto (152 artículos vigentes) */}
+                    {/* INTERACTIVE COLUMN 1: Llenado - Selector Inteligente de Producto (153 artículos vigentes) */}
                     <td className="p-2 bg-red-950/20 border-l border-r border-red-900/40 min-w-[190px]">
                       {(() => {
                         const currentProductVal =

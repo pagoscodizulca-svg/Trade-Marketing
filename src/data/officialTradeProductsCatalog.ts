@@ -12,7 +12,7 @@ export interface OfficialTradeProductCsvRow {
 
 /**
  * Catálogo Oficial Actualizado de Productos de Trade Marketing CODIZULCA C.A.
- * 152 artículos vigentes (GRUPO · SUBGRUPO · COD · ARTÍCULO).
+ * 153 artículos vigentes (GRUPO · SUBGRUPO · COD · ARTÍCULO).
  * Fuente única compartida entre Dashboard, Portal de Promotoras (/portal),
  * Enlaces Públicos PDV, Solicitudes de Productos y App Chofer/Logística.
  */
@@ -169,6 +169,7 @@ const RAW_CATALOG_TUPLES: ReadonlyArray<readonly [string, string, number, string
   ['CONFITERIA', 'VARIOS', 1662, 'CONFITERIA (TORONTO, BOLERO, TURRON, ETC)'],
   ['ENTEROS', 'JAMONES', 1671, 'MORT NAVIDEÑA TIPO TENDER ASTURIAS X KG'],
   ['ENTEROS', 'JAMONES', 1672, 'MORT NAVIDEÑA DE PAVO TIPO TENDER ASTURIAS X KG'],
+  ['NO REFRIGERADO', 'LENTEJAS', 1673, 'LENTEJAS VENCAMPO 25 X 400 GRS'],
 ];
 
 const KNOWN_BRANDS: readonly string[] = [
@@ -292,7 +293,7 @@ function buildFallbackProductoMaestro(row: OfficialTradeProductCsvRow): Producto
 }
 
 /**
- * Catálogo maestro completo (152 artículos vigentes) ordenado alfabéticamente en español,
+ * Catálogo maestro completo (153 artículos vigentes) ordenado alfabéticamente en español,
  * listo como respaldo offline o cuando el backend aún no ha hidratado filas desde Supabase.
  */
 export const OFFICIAL_TRADE_PRODUCTS_MAESTROS: readonly ProductoMaestro[] =
@@ -323,7 +324,7 @@ export const OFFICIAL_PORTAL_PRODUCT_OPTIONS: readonly OfficialPortalProductItem
 
 /**
  * Filtra y enriquece una lista de productos provenientes del ERP (`public."Productos"` /
- * `vw_productos_detalle`) para conservar EXCLUSIVAMENTE los 152 artículos oficiales vigentes
+ * `vw_productos_detalle`) para conservar EXCLUSIVAMENTE los 153 artículos oficiales vigentes
  * con su nombre exacto (`ARTICULO`), `GRUPO` y `SUBGRUPO`, preservando el `id` UUID real,
  * `marca`, `unidad_medida` y metadatos regionales de Supabase.
  *

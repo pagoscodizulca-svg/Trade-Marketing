@@ -21,14 +21,14 @@ import {
   filterPortalProductsSmart,
 } from '../src/components/portal/PortalCatalogSelectors';
 
-test('Catálogo oficial de productos · exactamente 152 artículos vigentes sincronizados entre Dashboard, Portal y Logística', () => {
-  assert.equal(OFFICIAL_TRADE_PRODUCTS_CATALOG.length, 152);
-  assert.equal(OFFICIAL_TRADE_PRODUCTS_MAESTROS.length, 152);
-  assert.equal(OFFICIAL_PORTAL_PRODUCT_OPTIONS.length, 152);
-  assert.equal(OFFICIAL_RUTA_PRODUCTS.length, 152);
+test('Catálogo oficial de productos · exactamente 153 artículos vigentes sincronizados entre Dashboard, Portal y Logística', () => {
+  assert.equal(OFFICIAL_TRADE_PRODUCTS_CATALOG.length, 153);
+  assert.equal(OFFICIAL_TRADE_PRODUCTS_MAESTROS.length, 153);
+  assert.equal(OFFICIAL_PORTAL_PRODUCT_OPTIONS.length, 153);
+  assert.equal(OFFICIAL_RUTA_PRODUCTS.length, 153);
 
   const uniqueCodes = new Set(OFFICIAL_TRADE_PRODUCTS_CATALOG.map((p) => p.codigo));
-  assert.equal(uniqueCodes.size, 152, 'Todos los códigos ERP deben ser únicos');
+  assert.equal(uniqueCodes.size, 153, 'Todos los códigos ERP deben ser únicos');
 
   // Paridad exacta de códigos entre Trade Marketing y ruta-degustacion
   const rutaCodes = new Set(OFFICIAL_RUTA_PRODUCTS.map((p) => p.codigo));
@@ -39,6 +39,16 @@ test('Catálogo oficial de productos · exactamente 152 artículos vigentes sinc
   assert.ok(OFFICIAL_TRADE_PRODUCTS_MAESTROS.some((p) => p.codigo === '001662' && p.categoria === 'CONFITERIA · VARIOS'));
   assert.ok(OFFICIAL_TRADE_PRODUCTS_MAESTROS.some((p) => p.codigo === '001671' && p.nombre === 'MORT NAVIDEÑA TIPO TENDER ASTURIAS X KG'));
   assert.ok(OFFICIAL_TRADE_PRODUCTS_MAESTROS.some((p) => p.codigo === '001672' && p.nombre === 'MORT NAVIDEÑA DE PAVO TIPO TENDER ASTURIAS X KG'));
+  assert.ok(
+    OFFICIAL_TRADE_PRODUCTS_MAESTROS.some(
+      (p) =>
+        p.codigo === '001673' &&
+        p.nombre === 'LENTEJAS VENCAMPO 25 X 400 GRS' &&
+        p.categoria === 'NO REFRIGERADO · LENTEJAS' &&
+        p.marca === 'VENCAMPO' &&
+        p.unidad_medida === 'BULTO'
+    )
+  );
 });
 
 test('normalizeErpProductosDataset · filtra obsoletos del ERP y preserva UUIDs reales de los artículos oficiales', () => {
@@ -47,23 +57,29 @@ test('normalizeErpProductosDataset · filtra obsoletos del ERP y preserva UUIDs 
       { id_prod: 'uuid-old', prod_codi: '000006', prod_desc: 'TENDER OBSOLETO', prod_unid: 'KG', prod_acti: true },
       { id_prod: 'uuid-1464', prod_codi: '001464', prod_desc: 'MORT. NAVIDEÑA ASTURIAS XKG', prod_unid: 'KG', prod_acti: true },
       { id_prod: 'uuid-1671', prod_codi: '001671', prod_desc: 'MORT. COCIDA NAVIDEÑA TIPO TENDER X KG', prod_unid: 'KG', prod_acti: true },
+      { id_prod: 'uuid-1673', prod_codi: '001673', prod_desc: 'LENTEJAS VENCAMPO 25 X 400 GRS', prod_unid: 'BULTO', prod_acti: true },
     ],
     []
   );
 
-  assert.equal(normalized.length, 2, 'El artículo obsoleto 000006 debe quedar fuera del catálogo vigente');
+  assert.equal(normalized.length, 3, 'El artículo obsoleto 000006 debe quedar fuera del catálogo vigente');
   const p1464 = normalized.find((p) => p.codigo === '001464');
   const p1671 = normalized.find((p) => p.codigo === '001671');
+  const p1673 = normalized.find((p) => p.codigo === '001673');
   assert.equal(p1464?.id, 'uuid-1464');
   assert.equal(p1464?.nombre, 'MORT DE NAVIDEÑA ASTURIAS XKG');
   assert.equal(p1464?.categoria, 'ENTEROS · ESPALD AHUM');
   assert.equal(p1671?.id, 'uuid-1671');
   assert.equal(p1671?.nombre, 'MORT NAVIDEÑA TIPO TENDER ASTURIAS X KG');
   assert.equal(p1671?.categoria, 'ENTEROS · JAMONES');
+  assert.equal(p1673?.id, 'uuid-1673');
+  assert.equal(p1673?.nombre, 'LENTEJAS VENCAMPO 25 X 400 GRS');
+  assert.equal(p1673?.categoria, 'NO REFRIGERADO · LENTEJAS');
+  assert.equal(p1673?.unidad_medida, 'BULTO');
 
   // Fallback completo al catálogo oficial cuando la entrada viene vacía
   const fallback = applyOfficialTradeProductsCatalog([], { fallbackToFullCatalogIfEmpty: true });
-  assert.equal(fallback.length, 152);
+  assert.equal(fallback.length, 153);
 });
 
 test('Buscador inteligente Dashboard (SmartSearchCombobox) · filtra al instante productos y promotoras sin tildes ni ceros', () => {
@@ -108,7 +124,7 @@ test('Buscador inteligente Dashboard (SmartSearchCombobox) · filtra al instante
   assert.match(html, /POLLO EBENEZER POR KG/);
 });
 
-test('Buscador inteligente Portal de Promotoras (PortalProductSelector) · respaldo de 152 SKUs y búsqueda multi-término', () => {
+test('Buscador inteligente Portal de Promotoras (PortalProductSelector) · respaldo de 153 SKUs y búsqueda multi-término', () => {
   const portalOptions = OFFICIAL_PORTAL_PRODUCT_OPTIONS.map((p) => ({
     id: p.id,
     codigo: p.codigo,
@@ -120,6 +136,14 @@ test('Buscador inteligente Portal de Promotoras (PortalProductSelector) · respa
   const byCode = filterPortalProductsSmart(portalOptions, '1599');
   assert.equal(byCode[0]?.codigo, '001599');
   assert.equal(byCode[0]?.nombre, 'MORT. NAVIDEÑA SALPICAO X KG');
+
+  const byLentils = filterPortalProductsSmart(portalOptions, 'lentejas 400');
+  assert.equal(byLentils.length, 1);
+  assert.equal(byLentils[0]?.codigo, '001673');
+  assert.equal(byLentils[0]?.nombre, 'LENTEJAS VENCAMPO 25 X 400 GRS');
+
+  const byLentilsCode = filterPortalProductsSmart(portalOptions, '1673');
+  assert.equal(byLentilsCode[0]?.codigo, '001673');
 
   const byTokens = filterPortalProductsSmart(portalOptions, 'nectar manzana 500ml');
   assert.equal(byTokens.length, 1);
@@ -134,7 +158,7 @@ test('Buscador inteligente Portal de Promotoras (PortalProductSelector) · respa
     />
   );
   assert.match(html, /data-testid="qa-portal-prod-search"/);
-  assert.match(html, /152 SKUs/);
+  assert.match(html, /153 SKUs/);
 });
 
 test('ScheduleMatrixView · auto-desmarca tiendas tras cada llenado por lote y muestra toast limpio vía Portal', () => {

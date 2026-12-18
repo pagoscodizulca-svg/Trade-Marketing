@@ -319,6 +319,7 @@ export function matchesProductLineForSupabase(metricId: Metric360Id, text: strin
         u.includes('VENCAMPO') ||
         u.includes('ARROZ') ||
         u.includes('CARAOTA') ||
+        u.includes('LENTEJA') ||
         u.includes('ARVEJA') ||
         u.includes('ACEITE')
       );

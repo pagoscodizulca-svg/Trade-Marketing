@@ -65,7 +65,7 @@ export function resolveShelfCategoryProfile(rawCategory?: string | null): ShelfC
     .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase();
 
-  if (/(ARROZ|AZUCAR|GRANO|CARAOTA|VENCAMPO|SECO)/.test(norm)) {
+  if (/(ARROZ|AZUCAR|GRANO|CARAOTA|LENTEJA|ARVEJA|VENCAMPO|SECO)/.test(norm)) {
     return SHELF_CATEGORY_PROFILES[1];
   }
   if (/(ACEITE|JUGO|NECTAR|BEBIDA|TE\b)/.test(norm)) {
