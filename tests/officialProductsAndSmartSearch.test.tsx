@@ -20,6 +20,7 @@ import {
   PortalProductSelector,
   filterPortalProductsSmart,
 } from '../src/components/portal/PortalCatalogSelectors';
+import { matchCatalogProductFromOcr } from '../src/utils/priceOcrAutoFill';
 
 test('Catálogo oficial de productos · exactamente 153 artículos vigentes sincronizados entre Dashboard, Portal y Logística', () => {
   assert.equal(OFFICIAL_TRADE_PRODUCTS_CATALOG.length, 153);
@@ -144,6 +145,17 @@ test('Buscador inteligente Portal de Promotoras (PortalProductSelector) · respa
 
   const byLentilsCode = filterPortalProductsSmart(portalOptions, '1673');
   assert.equal(byLentilsCode[0]?.codigo, '001673');
+
+  const ocrLentilsMatch = matchCatalogProductFromOcr(
+    {
+      producto_detectado: 'Lentejas Vencampo 400g',
+      marca_detectada: 'Vencampo',
+      presentacion_detectada: '400g',
+    },
+    portalOptions
+  );
+  assert.equal(ocrLentilsMatch?.codigo, '001673');
+  assert.equal(ocrLentilsMatch?.nombre, 'LENTEJAS VENCAMPO 25 X 400 GRS');
 
   const byTokens = filterPortalProductsSmart(portalOptions, 'nectar manzana 500ml');
   assert.equal(byTokens.length, 1);

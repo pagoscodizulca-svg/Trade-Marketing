@@ -113,6 +113,14 @@ export function isCodizulcaOwnBrand(
   });
 }
 
+function normalizeMeasureUnitsForMatch(text: string): string {
+  return text
+    .replace(/\b(\d+(?:\.\d+)?)\s*(?:GRS|GR|G)\b/g, '$1G')
+    .replace(/\b(\d+(?:\.\d+)?)\s*(?:KGS|KG|KILOS|KILO)\b/g, '$1KG')
+    .replace(/\b(\d+(?:\.\d+)?)\s*(?:ML|CC)\b/g, '$1ML')
+    .replace(/\b(\d+(?:\.\d+)?)\s*(?:LTRS|LTS|LT|LITROS|LITRO|L)\b/g, '$1L');
+}
+
 /**
  * Busca el mejor producto coincidente del catálogo oficial para una etiqueta leída con IA.
  */
@@ -125,29 +133,42 @@ export function matchCatalogProductFromOcr(
   products: ReadonlyArray<PriceOcrCatalogProductOption>
 ): PriceOcrCatalogProductOption | null {
   if (!products || products.length === 0) return null;
-  const queryText = normalizeMatchToken(
-    [tag.producto_detectado, tag.marca_detectada, tag.presentacion_detectada]
-      .filter(Boolean)
-      .join(' ')
+  const queryText = normalizeMeasureUnitsForMatch(
+    normalizeMatchToken(
+      [tag.producto_detectado, tag.marca_detectada, tag.presentacion_detectada]
+        .filter(Boolean)
+        .join(' ')
+    )
   );
   if (!queryText) return null;
 
-  const queryTokens = queryText.split(' ').filter((t) => t.length >= 3);
+  const queryTokens = Array.from(
+    new Set(queryText.split(' ').filter((t) => t.length >= 3))
+  );
   if (queryTokens.length === 0) return null;
+
+  const brandNorm = normalizeMatchToken(tag.marca_detectada);
+  const productOnlyTokens = new Set(
+    normalizeMeasureUnitsForMatch(normalizeMatchToken(tag.producto_detectado))
+      .split(' ')
+      .filter((t) => t.length >= 4 && t !== brandNorm && !/^\d+(?:G|KG|ML|L)$/.test(t))
+  );
 
   let bestProduct: PriceOcrCatalogProductOption | null = null;
   let bestScore = 0;
 
   for (const prod of products) {
-    const prodNorm = normalizeMatchToken(`${prod.nombre} ${prod.categoria || ''} ${prod.presentacion || ''}`);
+    const prodNorm = normalizeMeasureUnitsForMatch(
+      normalizeMatchToken(`${prod.nombre} ${prod.categoria || ''} ${prod.presentacion || ''}`)
+    );
     if (!prodNorm) continue;
     let score = 0;
     for (const token of queryTokens) {
       if (prodNorm.includes(token)) {
-        score += token.length >= 6 ? 3 : 2;
+        const isDistinctiveProductToken = productOnlyTokens.has(token);
+        score += isDistinctiveProductToken ? 6 : token.length >= 6 ? 3 : 2;
       }
     }
-    const brandNorm = normalizeMatchToken(tag.marca_detectada);
     if (brandNorm && prodNorm.includes(brandNorm)) {
       score += 4;
     }
